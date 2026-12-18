@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      1.4.4
+// @version      1.4.5
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @run-at       document-idle
@@ -2343,8 +2343,16 @@
     if (/^(?:відвідувач|дозволити|відхилити|опустити|\(ви\)|you)$/i.test(lower)) {
       return true;
     }
-    const ownName = normalizeText(CONFIG.PARTICIPANT_NAME || '').toLocaleLowerCase('uk-UA');
-    if (ownName && lower === ownName) return true;
+    const ownRaw = normalizeText(CONFIG.PARTICIPANT_NAME || '').toLocaleLowerCase('uk-UA');
+    if (ownRaw && lower === ownRaw) return true;
+    const ownWords = ownRaw ? ownRaw.split(/[^\p{L}]+/u).filter(w => w.length >= 2).map(normalizePhoneticUk) : [];
+    const lineWordsForOwn = lower.split(/[^\p{L}]+/u).filter(w => w.length >= 2).map(normalizePhoneticUk);
+    // Ігноруємо окремий рядок-підпис мовця в Meet (напр. «Ilya Mozzherin» або «Мозжерін Ілля»)
+    if (ownWords.length >= 2 && lineWordsForOwn.length === ownWords.length) {
+      const a = [...ownWords].sort().join('|');
+      const b = [...lineWordsForOwn].sort().join('|');
+      if (a === b) return true;
+    }
     return false;
   }
 
@@ -3041,7 +3049,23 @@
         if (!reply || NOW() - eventTimestamp > 45000) return; // Не надсилати відповіді на застарілі фрази.
         const cleanReply = reply.slice(0, CONFIG.AI_REPLY_MAX_CHARS);
         if (CONFIG.SEND_AI_REPLY_TO_TELEGRAM) {
-          await sendTelegram(`⚡ Швидка відповідь:\n${cleanReadableText(cleanReply)}`);
+          const prettyReply = cleanReadableText(cleanReply);
+          STATE.pendingRollCallText = prettyReply;
+          STATE.awaitingRollCallEdit = false;
+          await sendTelegram(
+            `⚡ Швидка відповідь:\n${prettyReply}`,
+            {
+              reply_markup: {
+                inline_keyboard: [
+                  [
+                    { text: '✅ Відправити', callback_data: 'rc_send' },
+                    { text: '✏️ Змінити', callback_data: 'rc_edit' },
+                    { text: '❌ Не надсилати', callback_data: 'rc_skip' }
+                  ]
+                ]
+              }
+            }
+          );
         }
         await postReplyToMeetChat(cleanReply);
         if (!CONFIG.AUTO_POST_AI_REPLY_TO_MEET_CHAT) {
