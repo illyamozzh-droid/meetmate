@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      1.4.5
+// @version      1.4.6
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @run-at       document-idle
@@ -66,8 +66,8 @@
     PREPARE_WINDOW_SEC: 20,
 
     BUFFER_SIZE: 14,
-    COOLDOWN_SEC: 45,
-    DUPLICATE_MEMORY_SEC: 90,
+    COOLDOWN_SEC: 12,
+    DUPLICATE_MEMORY_SEC: 30,
     MAX_CONTEXT_CHARS: 3200,
 
     SEND_TO_TELEGRAM: true,
@@ -104,7 +104,7 @@
 
     // Автоматичне увімкнення субтитрів після входу + повторна перевірка кожні 12 сек.
     AUTO_ENABLE_CAPTIONS: true,
-    CAPTIONS_CHECK_INTERVAL_SEC: 2,
+    CAPTIONS_CHECK_INTERVAL_SEC: 1,
 
     AUTO_JOIN: true,
     AUTO_MUTE_MIC_BEFORE_JOIN: true,
@@ -2929,22 +2929,23 @@
     const hasKeyword = matches.keywords.length > 0;
     const signature = [...matches.names, ...matches.keywords].sort().join('|');
     if (!hasName && !hasKeyword) return;
-    const URGENT_EXAM_RE = /(тест|тестик|тестуван|самостійн|самостоятельн|контрольн|лабораторн|лабораторк|діагностичн|підсумков|перевірочн|с\/р|к\/р)/i;
+    const URGENT_EXAM_RE = /(тест|тестик|тестуван|самостійн|самостоятельн|контрольн|лабораторн|лабораторк|діагностичн|підсумков|перевірочн|класрум|classroom|с\/р|к\/р)/i;
     const isUrgentExam = matches.keywords.some(k => URGENT_EXAM_RE.test(k));
     if (hasName) {
       const sinceName = timestamp - STATE.lastNameTriggerAt;
-      if (sinceName < 12000) return;
-      if (sinceName < 25000 && isSimilarTriggerLine(STATE.lastTriggeredNameLine, line)) return;
+      const lineAddedNewInfo = isUrgentExam || /\?|відповідай|ти тут|зайди|зроби/i.test(line);
+      if (sinceName < 4000) return;
+      if (sinceName < 10000 && !lineAddedNewInfo && isSimilarTriggerLine(STATE.lastTriggeredNameLine, line)) return;
       STATE.lastNameTriggerAt = timestamp;
       STATE.lastTriggeredNameLine = line;
       pushDiagLog(`Тригер імені: ${matches.names.join(', ')}`);
     } else if (isUrgentExam) {
       const freshKeywords = matches.keywords.filter(k => {
         const last = STATE.keywordLastFired.get(k) || 0;
-        return timestamp - last >= 30000;
+        return timestamp - last >= 15000;
       });
       if (!freshKeywords.length) return;
-      if (timestamp - STATE.lastUrgentKeywordAt < 10000) return;
+      if (timestamp - STATE.lastUrgentKeywordAt < 3000) return;
       STATE.lastUrgentKeywordAt = timestamp;
       for (const k of freshKeywords) STATE.keywordLastFired.set(k, timestamp);
       pushDiagLog(`Екзаменаційне слово: ${freshKeywords.join(', ')}`);
