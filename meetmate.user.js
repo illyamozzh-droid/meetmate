@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      1.4.2
+// @version      1.4.3
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @run-at       document-idle
@@ -658,12 +658,21 @@
       const lineWords = source.split(/[^\p{L}]+/u).filter(w => w.length >= 3);
       for (const tw of targetWords) {
         const maxDist = tw.length >= 7 ? 2 : 1;
+        const twTail = tw.length >= 6 ? tw.slice(1) : '';
         for (const lw of lineWords) {
           const lp = normalizePhoneticUk(lw);
-          if (!lp || Math.abs(lp.length - tw.length) > maxDist) continue;
-          if (levenshteinDist(lp, tw) <= maxDist) {
+          if (!lp) continue;
+          if (Math.abs(lp.length - tw.length) <= maxDist && levenshteinDist(lp, tw) <= maxDist) {
             names.push(lw);
             break;
+          }
+          // Якщо Meet «з’їв» першу літеру прізвища або додав закінчення (напр. «мозжерін» -> «ожирений»):
+          if (twTail && lp.length >= 5) {
+            const lpCore = lp.slice(0, twTail.length);
+            if (Math.abs(lpCore.length - twTail.length) <= 1 && levenshteinDist(lpCore, twTail) <= 1) {
+              names.push(lw);
+              break;
+            }
           }
         }
       }
@@ -2236,7 +2245,10 @@
 
   function isMeetUiNoiseLine(line) {
     const lower = line.toLocaleLowerCase('uk-UA');
-    if (/^(?:domain_disabled|front_hand|mic_off|videocam_off|call_end|more_vert|closed_caption|person_add|chat_bubble|відвідувач|дозволити|відхилити|опустити|опустити всі руки|перекласти повідомлення|субтитри в реальному часі)$/i.test(lower)) {
+    if (/(?:domain_disabled|more_vert|devices|front_hand|mic_off|videocam_off|call_end|closed_caption|person_add|chat_bubble|організатор зустрічі|інші дії|ви не можете ввімкнути мікрофон|вимкнути мікрофон користувача|ще немає повідомлень чату|перекласти повідомлення|субтитри в реальному часі|опустити всі руки|\(ви\))/i.test(lower)) {
+      return true;
+    }
+    if (/^(?:відвідувач|дозволити|відхилити|опустити|\(ви\)|you)$/i.test(lower)) {
       return true;
     }
     const ownName = normalizeText(CONFIG.PARTICIPANT_NAME || '').toLocaleLowerCase('uk-UA');
@@ -2271,10 +2283,11 @@
 
     const lastBuf = STATE.buffer.length ? STATE.buffer[STATE.buffer.length - 1] : null;
     const lastLower = lastBuf ? lastBuf.text.toLocaleLowerCase('uk-UA') : '';
-    const isProgressiveUpdate = lastBuf && (timestamp - lastBuf.time < 18000) && (
+    const isProgressiveUpdate = lastBuf && (timestamp - lastBuf.time < 15000) && (
       key.startsWith(lastLower) ||
       lastLower.startsWith(key) ||
-      (lastLower.length >= 16 && key.includes(lastLower))
+      (lastLower.length >= 16 && key.includes(lastLower)) ||
+      isSimilarTriggerLine(lastLower, key)
     );
 
     if (isProgressiveUpdate) {
@@ -2356,6 +2369,10 @@
 
   function findCaptionsRoot() {
     const hasLeaveInside = el => !!el.querySelector('button[aria-label*="залишити" i], button[aria-label*="leave" i], button[aria-label*="завершити" i]');
+    const isSidePanel = el => {
+      const txt = normalizeText(el.innerText || '').toLocaleLowerCase('uk-UA');
+      return /(?:організатор зустрічі|ще немає повідомлень чату|учасників на зустрічі|вимкнути мікрофон користувача|дозволити учасникам надсилати)/i.test(txt);
+    };
 
     const labeledSelectors = [
       '[role="region"][aria-label*="caption" i]',
@@ -2368,7 +2385,7 @@
     for (const selector of labeledSelectors) {
       const candidates = [...document.querySelectorAll(selector)];
       const found = candidates.find(el => {
-        if (isHelperOrControlElement(el) || hasLeaveInside(el)) return false;
+        if (isHelperOrControlElement(el) || hasLeaveInside(el) || isSidePanel(el)) return false;
         const rect = el.getBoundingClientRect();
         return rect.width >= 100 && rect.height >= 20;
       });
@@ -2378,7 +2395,7 @@
     const regions = [...document.querySelectorAll('[role="region"], [aria-live="polite"], [aria-live="assertive"], [jsname="tgaKEf"], [jsname="r4nke"]')];
     const vh = window.innerHeight || 800;
     const candidate = regions.find(el => {
-      if (isHelperOrControlElement(el) || hasLeaveInside(el)) return false;
+      if (isHelperOrControlElement(el) || hasLeaveInside(el) || isSidePanel(el)) return false;
       const rect = el.getBoundingClientRect();
       if (rect.width < 100 || rect.height < 20) return false;
       if (rect.top < vh * 0.35 || rect.bottom > vh - 30) return false;
@@ -2400,7 +2417,7 @@
     for (const img of captionImgs) {
       let box = img.parentElement;
       for (let i = 0; i < 5 && box && box.parentElement; i++) {
-        if (hasLeaveInside(box)) break;
+        if (hasLeaveInside(box) || isSidePanel(box)) break;
         const rect = box.getBoundingClientRect();
         const text = normalizeText(box.innerText || '');
         if (rect.width > 160 && rect.height >= 24 && rect.height < vh * 0.45 && text.length >= 4 && box.querySelectorAll('button,[role="button"]').length < 6) {
@@ -2886,15 +2903,10 @@
       context || line
     ].join('\n');
 
-    // Для імені спочатку кидаємо миттєвий короткий пуш, щоб не чекати навіть зайвих мілісекунд.
-    const pingPromise = hasName
-      ? sendTelegram(`🚨 ТЕБЕ КЛИЧУТЬ${subjectTag}: «${line.slice(-120)}»`)
-      : Promise.resolve(true);
-    const noticePromise = pingPromise.then(() =>
-      CONFIG.SEND_RAW_CONTEXT_TO_TELEGRAM
-        ? sendTelegram(notice)
-        : sendTelegram(`${urgentHeader} (${localTime}) — ${matchText}.`)
-    );
+    // Надсилаємо ОДНЕ чітке сповіщення замість двох дублікатів (менше спаму в Telegram).
+    const noticePromise = CONFIG.SEND_RAW_CONTEXT_TO_TELEGRAM
+      ? sendTelegram(notice)
+      : sendTelegram(`${urgentHeader} (${localTime}) — ${matchText}.`);
 
     // Загальнокласне ключове слово — лише сигнал на панелі/в Telegram.
     // Не викликаємо Gemini, не робимо скриншот і не надсилаємо AI-відповідь.
