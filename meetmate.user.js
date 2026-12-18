@@ -1,0 +1,3700 @@
+// ==UserScript==
+// @name         MeetMate
+// @namespace    https://github.com/illyamozzh-droid/meetmate
+// @version      1.4.2
+// @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
+// @match        https://meet.google.com/*
+// @run-at       document-idle
+// @grant        GM_xmlhttpRequest
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @connect      api.telegram.org
+// @connect      generativelanguage.googleapis.com
+// @connect      openrouter.ai
+// @connect      api.groq.com
+// @connect      meetmate-relay.illyamozzh.workers.dev
+// @updateURL    https://raw.githubusercontent.com/illyamozzh-droid/meetmate/main/meetmate.user.js
+// @downloadURL  https://raw.githubusercontent.com/illyamozzh-droid/meetmate/main/meetmate.user.js
+// ==/UserScript==
+
+(() => {
+  'use strict';
+
+  // ---------------------------------------------------------------------------
+  // CONFIG — впиши нові ключі ТІЛЬКИ після їх перевипуску.
+  // Не публікуй цей файл із заповненими BOT_TOKEN або GEMINI_API_KEY.
+  // ---------------------------------------------------------------------------
+  const CONFIG = {
+    APP_NAME: 'MeetMate',          // Назва скрипта (можна змінити в Налаштуваннях)
+    // Cloud Mode (необов'язково): один сервер Cloudflare Worker замість ручних BOT_TOKEN/CHAT_ID/API-ключів.
+    CLOUD_URL: 'https://meetmate-relay.illyamozzh.workers.dev', // Готовий сервер (однокласникам потрібен лише 6-значний код)
+    CLOUD_TOKEN: '',               // Заповнюється автоматично після введення 6-значного коду від бота
+    BOT_TOKEN: '',                 // Токен від @BotFather
+    CHAT_ID: '',                   // ID твого приватного Telegram-чату
+    GEMINI_API_KEY: '',            // Новий ключ з Google AI Studio
+    GEMINI_MODEL: 'gemini-3.5-flash-lite',
+    GEMINI_FALLBACK_MODELS: ['gemini-3.1-flash-lite', 'gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-4-hydrogen'],
+    // Необов'язкові безкоштовні резервні провайдери (авто-перемикання при 429/503 або відсутності GEMINI_API_KEY):
+    OPENROUTER_API_KEY: '',        // https://openrouter.ai (модель openrouter/free сама вибирає вільну безкоштовну ІІ)
+    OPENROUTER_MODEL: 'openrouter/free',
+    GROQ_API_KEY: '',              // https://console.groq.com (дуже швидкий безкоштовний текстовий резерв)
+    GROQ_MODEL: 'openai/gpt-oss-120b',
+    // Дата, яка точно належить тижню A. Її можна змінити в редакторі розкладу.
+    WEEK_ANCHOR_DATE: '2026-12-14',
+    WEEK_ANCHOR_TYPE: 'A',
+
+    // Тригери можна доповнювати. Пошук не залежить від великих/малих літер.
+    NAME_TRIGGERS: [], // Впиши своє ім'я та прізвище (через кому) в Налаштуваннях
+    // Загальнокласні тригери — одразу шлють сигнал у Telegram:
+    KEYWORD_TRIGGERS: [
+      'тест*', 'тестик*', 'тестуван*', 'самостійн*', 'самостоятельн*', 'с/р',
+      'контрольн*', 'к/р', 'лабораторн*', 'лабораторк*', 'практичн*',
+      'перевірн*', 'тематичн*', 'підсумков*', 'залік*', 'диктант*',
+      'діагностичн*', 'опитування', 'перевірочн*',
+      'перекличк*', 'хто тут', 'хто є', 'хто присутн*', 'на місці',
+      'на оцінку', 'всеосвіт*', 'класрум*', 'classroom',
+      'домашнє завдання', 'домашню роботу',
+      'відкрийте тест', 'починаємо тест', 'пишемо контрольну', 'пишемо самостійну'
+    ], // Загальнокласні сигнали: показати/повідомити, але НЕ запускати Gemini-ответ.
+    // Підготовчі тригери — НЕ спамлять у Telegram самі по собі, а готують скрін екрана і чекають на твоє ім'я/прізвище (20 сек):
+    PREPARE_TRIGGERS: [
+      'до дошк*', 'відповідай*', 'відповіст*', 'відповідає*',
+      'відкрийте мікрофон', 'увімкніть мікрофон', 'включіть мікрофон',
+      'увімкніть камеру', 'включіть камеру', 'покажіть', 'назвіть',
+      'напишіть у чат', 'напишіть в чат', 'хто хоче', 'давай ти'
+    ],
+    PREPARE_WINDOW_SEC: 20,
+
+    BUFFER_SIZE: 14,
+    COOLDOWN_SEC: 45,
+    DUPLICATE_MEMORY_SEC: 90,
+    MAX_CONTEXT_CHARS: 3200,
+
+    SEND_TO_TELEGRAM: true,
+    SEND_TO_GEMINI: true,
+    SEND_RAW_CONTEXT_TO_TELEGRAM: true,
+
+    // Gemini формує коротку відповідь і надсилає її в Telegram.
+    SEND_AI_REPLY_TO_TELEGRAM: true,
+    // За бажанням можна автоматично опублікувати відповідь у чаті Meet.
+    AUTO_POST_AI_REPLY_TO_MEET_CHAT: false,
+    AI_REPLY_MAX_CHARS: 700,
+    // Захоплювати кадр презентації/екрана в Meet для Gemini, коли кличуть до дошки чи питають:
+    CAPTURE_SCREEN_FOR_GEMINI: true,
+    // Паралельно зі швидкою відповіддю одразу надсилати в Telegram розширене пояснення простими словами:
+    SEND_DETAILED_FOLLOWUP_REPLY: true,
+
+    // Конспект у кінці уроку (найважливіше, формули, правила, ДЗ):
+    AUTO_SEND_LESSON_SUMMARY: true,
+    SUMMARY_AT_SCHEDULED_END: true,
+    SUMMARY_ON_LEAVE: true,
+    MAX_SUMMARY_TRANSCRIPT_CHARS: 20000,
+    SLIDE_CAPTURE_INTERVAL_SEC: 90,     // Кожні 90 сек зберігати новий унікальний слайд для конспекту
+    MAX_SLIDE_FRAMES: 6,                // Максимум слайдів у одному конспекті
+    SILENCE_ALERT_MIN: 4,               // Сповіщати в Telegram, якщо в Meet тиша > 4 хв
+    DISCONNECT_DETECTOR: true,          // Сповіщати про втрату з'єднання чи завершення дзвінка
+
+    // Автоматична реакція на перекличку (лише підняти руку під час справжньої переклички):
+    AUTO_HANDLE_ROLLCALL: true,
+    ROLLCALL_RAISE_HAND: true,
+    ROLLCALL_LOWER_HAND_AFTER_SEC: 30,
+    ROLLCALL_SEND_CHAT: true, // Не пише сам — надсилає в Telegram кнопки «Відправ / Не відправляй / Змінити»
+    ROLLCALL_CHAT_PHRASES: ['Є', 'Я є', 'Присутній'],
+    ROLLCALL_COOLDOWN_SEC: 180,
+
+    // Автоматичне увімкнення субтитрів після входу + повторна перевірка кожні 12 сек.
+    AUTO_ENABLE_CAPTIONS: true,
+    CAPTIONS_CHECK_INTERVAL_SEC: 2,
+
+    AUTO_JOIN: true,
+    AUTO_MUTE_MIC_BEFORE_JOIN: true,
+    AUTO_TURN_CAMERA_OFF_BEFORE_JOIN: true,
+    PARTICIPANT_NAME: '',
+
+    // Реакція на різке зменшення людей (тривога або відпустили раніше):
+    // 'notify' — надіслати сповіщення в Telegram із кнопкою «Вийти з уроку»
+    // 'auto'   — виходити автоматично
+    // 'off'    — вимкнено
+    DROP_ACTION: 'notify',
+    MIN_PEAK_PARTICIPANTS: 5,           // Спрацьовує лише якщо на уроці було хоча б 5 людей
+    LEAVE_WHEN_PARTICIPANTS_AT_MOST: 3, // Поріг: різко залишилось <= 3 людей
+    DROP_CONFIRM_SEC: 8,                // Скільки секунд має триматись мала кількість людей
+    TELEGRAM_REMOTE_CONTROL: true,      // Двосторонній чат: команди з Telegram (/напиши, /выйди, /рука, /конспект)
+    // Автовихід, коли в кінці уроку кілька людей поспіль кажуть «до побачення»:
+    AUTO_LEAVE_ON_GOODBYE: true,
+    GOODBYE_MIN_HITS: 5,                // Потрібні кілька окремих реплік прощання
+    GOODBYE_WINDOW_SEC: 90,
+    SCHEDULE_END_GRACE_MIN: 5,        // Після кінця за розкладом даємо 5 хвилин на фактичне завершення уроку
+
+    TG_POLL_INTERVAL_MS: 3000,          // Як часто перевіряти команди з Telegram
+    AUTO_LEAVE_AT_END: true,          // Страховка: виходити через 2 хв після кінця уроку (якщо не спарений)
+    LEAVE_AFTER_END_MINUTES: 2,
+
+    SCHEDULE_ENABLED: true,
+    OPEN_BEFORE_MINUTES: 1,
+    OPEN_AFTER_MINUTES: 5,
+    // Дні: 1=понеділок ... 5=п'ятниця. Початково порожньо — заповни у Налаштуваннях -> «Посилання і розклад».
+    LESSON_SCHEDULE: [],
+
+    LOBBY_TIMEOUT_MIN: 12,              // Таймаут очікування в лобі (хв), після якого скрипт повертається на головну Meet
+    MEET_CHAT_LINK_FORWARDER: true,     // Пересилати нові посилання з чату Meet у Telegram
+    SETTINGS_STORAGE_KEY: 'meetmate_settings_v1',
+    PAUSE_STORAGE_KEY: 'meetmate_schedule_paused',
+    UI_POSITION: 'bottom: 12px; right: 12px;'
+  };
+
+  function loadSavedSettings() {
+    try {
+      let raw = null;
+      if (typeof GM_getValue === 'function') {
+        raw = GM_getValue(CONFIG.SETTINGS_STORAGE_KEY, null);
+      }
+      if (!raw && window.localStorage) {
+        raw = localStorage.getItem(CONFIG.SETTINGS_STORAGE_KEY);
+      }
+      const saved = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      if (!saved || typeof saved !== 'object') return;
+      if (typeof saved.BOT_TOKEN === 'string' && saved.BOT_TOKEN.trim()) CONFIG.BOT_TOKEN = saved.BOT_TOKEN.trim();
+      if (typeof saved.CHAT_ID === 'string' && saved.CHAT_ID.trim()) CONFIG.CHAT_ID = saved.CHAT_ID.trim();
+      if (typeof saved.GEMINI_API_KEY === 'string' && saved.GEMINI_API_KEY.trim()) CONFIG.GEMINI_API_KEY = saved.GEMINI_API_KEY.trim();
+      if (typeof saved.OPENROUTER_API_KEY === 'string' && saved.OPENROUTER_API_KEY.trim()) CONFIG.OPENROUTER_API_KEY = saved.OPENROUTER_API_KEY.trim();
+      if (typeof saved.GROQ_API_KEY === 'string' && saved.GROQ_API_KEY.trim()) CONFIG.GROQ_API_KEY = saved.GROQ_API_KEY.trim();
+      if (typeof saved.APP_NAME === 'string' && saved.APP_NAME.trim()) CONFIG.APP_NAME = saved.APP_NAME.trim();
+      if (typeof saved.CLOUD_URL === 'string' && saved.CLOUD_URL.trim()) CONFIG.CLOUD_URL = saved.CLOUD_URL.trim().replace(/\/+$/, '');
+      if (typeof saved.CLOUD_TOKEN === 'string' && saved.CLOUD_TOKEN.trim()) CONFIG.CLOUD_TOKEN = saved.CLOUD_TOKEN.trim();
+      if (typeof saved.PARTICIPANT_NAME === 'string' && saved.PARTICIPANT_NAME.trim()) CONFIG.PARTICIPANT_NAME = saved.PARTICIPANT_NAME.trim();
+      if (Array.isArray(saved.NAME_TRIGGERS) && saved.NAME_TRIGGERS.length) CONFIG.NAME_TRIGGERS = saved.NAME_TRIGGERS;
+      if (typeof saved.AUTO_LEAVE_AT_END === 'boolean') CONFIG.AUTO_LEAVE_AT_END = saved.AUTO_LEAVE_AT_END;
+      if (Number.isFinite(Number(saved.SILENCE_ALERT_MIN)) && Number(saved.SILENCE_ALERT_MIN) >= 0) CONFIG.SILENCE_ALERT_MIN = Number(saved.SILENCE_ALERT_MIN);
+      if (Number.isFinite(Number(saved.LOBBY_TIMEOUT_MIN)) && Number(saved.LOBBY_TIMEOUT_MIN) >= 1) CONFIG.LOBBY_TIMEOUT_MIN = Number(saved.LOBBY_TIMEOUT_MIN);
+      if (Array.isArray(saved.LESSON_SCHEDULE) && saved.LESSON_SCHEDULE.length) CONFIG.LESSON_SCHEDULE = saved.LESSON_SCHEDULE;
+      if (typeof saved.WEEK_ANCHOR_DATE === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(saved.WEEK_ANCHOR_DATE)) CONFIG.WEEK_ANCHOR_DATE = saved.WEEK_ANCHOR_DATE;
+      if (saved.WEEK_ANCHOR_TYPE === 'A' || saved.WEEK_ANCHOR_TYPE === 'B') CONFIG.WEEK_ANCHOR_TYPE = saved.WEEK_ANCHOR_TYPE;
+    } catch (_) {}
+  }
+  loadSavedSettings();
+
+  const DEFAULT_LESSON_SCHEDULE = JSON.parse(JSON.stringify(CONFIG.LESSON_SCHEDULE || []));
+
+  function saveSettingsObject(partial) {
+    try {
+      let existing = {};
+      if (typeof GM_getValue === 'function') {
+        const raw = GM_getValue(CONFIG.SETTINGS_STORAGE_KEY, null);
+        const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        if (parsed && typeof parsed === 'object') existing = parsed;
+      } else if (window.localStorage) {
+        const raw = localStorage.getItem(CONFIG.SETTINGS_STORAGE_KEY);
+        const parsed = raw ? JSON.parse(raw) : null;
+        if (parsed && typeof parsed === 'object') existing = parsed;
+      }
+      const merged = { ...existing, ...partial };
+      if (typeof GM_setValue === 'function') GM_setValue(CONFIG.SETTINGS_STORAGE_KEY, merged);
+      if (window.localStorage) localStorage.setItem(CONFIG.SETTINGS_STORAGE_KEY, JSON.stringify(merged));
+    } catch (_) {}
+  }
+
+  function isValidMeetUrl(value) {
+    try {
+      const url = new URL(String(value || '').trim());
+      return url.protocol === 'https:' && url.hostname.toLowerCase() === 'meet.google.com' &&
+        url.username === '' && url.password === '' && url.pathname !== '/';
+    } catch (_) { return false; }
+  }
+
+  function extractSubjectLinksText(schedule) {
+    const map = new Map();
+    for (const item of (schedule || [])) {
+      if (!item || !item.subject || !isValidMeetUrl(item.url)) continue;
+      if (!map.has(item.subject)) map.set(item.subject, item.url);
+    }
+    return [...map.entries()].map(([subj, url]) => `${subj}\n${url}`).join('\n\n');
+  }
+
+  function parseSubjectLinksText(rawText) {
+    const lines = String(rawText || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+    const map = new Map();
+    let lastSubject = '';
+    for (const line of lines) {
+      const inlineMatch = /^(.+?)\s*[-—–:|]\s*(https:\/\/meet\.google\.com\/\S+)/i.exec(line);
+      if (inlineMatch && isValidMeetUrl(inlineMatch[2])) {
+        map.set(inlineMatch[1].trim(), inlineMatch[2].trim());
+        lastSubject = '';
+        continue;
+      }
+      const urlMatch = /^(https:\/\/meet\.google\.com\/\S+)/i.exec(line);
+      if (urlMatch) {
+        if (lastSubject && isValidMeetUrl(urlMatch[1])) map.set(lastSubject, urlMatch[1].trim());
+        lastSubject = '';
+        continue;
+      }
+      lastSubject = line.replace(/:$/, '').trim();
+    }
+    return map;
+  }
+
+  function formatScheduleEditorText(schedule) {
+    return (schedule || []).map(item => {
+      const dayTag = `${item.day}${item.week ? String(item.week).toUpperCase() : ''}`;
+      return `${dayTag} ${item.start}-${item.end} | ${item.subject} | ${item.url}`;
+    }).join('\n');
+  }
+
+  function parseScheduleEditorText(rawText, linksMap = new Map()) {
+    const lines = String(rawText || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+    const out = [];
+    for (const line of lines) {
+      if (line.startsWith('//') || line.startsWith('#')) continue;
+      // Format: 1 08:30-09:15 | Геометрія | https://meet.google.com/...
+      // Optional week letter: 3A or 3B
+      const m = /^([1-7])\s*([ABАВ])?\s+(\d{2}:\d{2})\s*[-–—]\s*(\d{2}:\d{2})\s*\|\s*([^|]+?)\s*(?:\|\s*(https?:\/\/\S+))?$/i.exec(line);
+      if (!m) continue;
+      const day = Number(m[1]);
+      let week = m[2] ? m[2].toUpperCase() : '';
+      if (week === 'А') week = 'A';
+      if (week === 'В') week = 'B';
+      const start = m[3];
+      const end = m[4];
+      const subject = m[5].trim();
+      let url = (m[6] || '').trim();
+      if (!url && linksMap.size) {
+        url = linksMap.get(subject) || '';
+        if (!url) {
+          const sl = subject.toLocaleLowerCase('uk-UA');
+          for (const [k, v] of linksMap.entries()) {
+            if (k.toLocaleLowerCase('uk-UA') === sl || k.toLocaleLowerCase('uk-UA').includes(sl) || sl.includes(k.toLocaleLowerCase('uk-UA'))) {
+              url = v;
+              break;
+            }
+          }
+        }
+      }
+      if (!url || !isValidMeetUrl(url)) continue;
+      if (!Number.isFinite(timeToMinutes(start)) || !Number.isFinite(timeToMinutes(end)) || timeToMinutes(end) <= timeToMinutes(start)) continue;
+      const entry = { day, start, end, subject, url };
+      if (week === 'A' || week === 'B') entry.week = week;
+      out.push(entry);
+    }
+    return out;
+  }
+
+  function readFileAsDataUrl(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('Не вдалося прочитати файл'));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function downloadTextFile(filename, content) {
+    try {
+      const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (_) {}
+  }
+
+
+
+  const STATE = {
+    captionsRoot: null,
+    captionsObserver: null,
+    buffer: [],
+    lessonTranscript: [],
+    recentLines: new Map(),
+    processedCaptionKeys: new Set(),
+    goodbyeSpeakers: new Map(),
+    lastGoodbyeSnapshotCount: 0,
+    summarySentForCall: false,
+    summaryInProgress: false,
+    summaryLastKey: '',
+    lastSummaryAttemptAt: 0,
+    slideFrames: [],
+    lastSlideCaptureAt: 0,
+    lastSlideHash: '',
+    silenceAlertSent: false,
+    disconnectAlertSent: false,
+    pairedNoticeKey: '',
+    lastTriggerAt: 0,
+    lastNameTriggerAt: 0,
+    lastTriggeredNameLine: '',
+    diagLog: [],
+    lastBackupAt: 0,
+    selfCheckDone: false,
+    callEnteredAt: 0,
+    lastUrgentKeywordAt: 0,
+    keywordLastFired: new Map(),
+    modelCooldowns: new Map(),
+    lastCaptionAt: 0,
+    preparedAt: 0,
+    preparedReason: '',
+    preparedFrame: null,
+    preparedReply: '',
+    preparedPromise: null,
+    prepareInProgress: false,
+    lastTriggerSignature: '',
+    lastRollCallAt: 0,
+    pendingRollCallText: '',
+    pendingRollCallMsgId: 0,
+    awaitingRollCallEdit: false,
+    titleEl: null,
+    settingsTitleEl: null,
+    schedTitleEl: null,
+    status: 'Пошук субтитрів…',
+    statusKind: 'waiting',
+    panel: null,
+    statusText: null,
+    statusDot: null,
+    quickIsland: null,
+    quickIslandOpen: false,
+    quickToggleBtn: null,
+    quickCamBtn: null,
+    quickMicBtn: null,
+    initialized: false,
+    lastCaptionsAttemptAt: 0,
+    captionsEnableBusy: false,
+    captionsConfirmedOn: false,
+    joinedForCurrentPage: false,
+    lastPostedReply: '',
+    replyInProgress: false,
+    scheduleLastOpenKey: '',
+    prejoinAttemptAt: 0,
+    peakParticipants: 0,
+    lowParticipantsSince: 0,
+    leftCallTriggered: false,
+    goodbyeHits: [],
+    dropAlertSent: false,
+    dropAlertMessageId: 0,
+    tgOffset: 0,
+    tgInitialized: false,
+    tgCommandsRegistered: false,
+    tgPollingBusy: false,
+    lastTgPollAt: 0,
+    seenChatLinks: new Set(),
+    lastChatLinkScanAt: 0,
+    lobbyEnteredAt: 0,
+    lobbyTimeoutHandled: false,
+    settingsModal: null
+  };
+
+  const NOW = () => Date.now();
+  function pushDiagLog(msg) {
+    try {
+      const t = new Date().toLocaleTimeString('uk-UA', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      STATE.diagLog.push(`[${t}] ${normalizeText(msg).slice(0, 140)}`);
+      if (STATE.diagLog.length > 25) STATE.diagLog.shift();
+    } catch (_) {}
+  }
+
+  function getCallBackupKey() {
+    const room = (location.pathname || '/').replace(/[^a-z0-9-]/gi, '') || 'home';
+    return `meetmate_tx_${room}_${getTodayKey()}`;
+  }
+
+  function saveTranscriptBackup(force = false) {
+    if (!isInActiveCall() || !STATE.lessonTranscript.length) return;
+    const now = NOW();
+    if (!force && now - STATE.lastBackupAt < 15000) return;
+    STATE.lastBackupAt = now;
+    try {
+      const key = getCallBackupKey();
+      localStorage.setItem(key, JSON.stringify({
+        ts: now,
+        lines: STATE.lessonTranscript.slice(-400)
+      }));
+    } catch (_) {}
+  }
+
+  function restoreTranscriptBackupIfAny() {
+    if (STATE.lessonTranscript.length) return;
+    try {
+      const raw = localStorage.getItem(getCallBackupKey());
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (parsed && Array.isArray(parsed.lines) && parsed.lines.length && (NOW() - (parsed.ts || 0) < 90 * 60 * 1000)) {
+        STATE.lessonTranscript = parsed.lines.slice(-400);
+        pushDiagLog(`Відновлено ${STATE.lessonTranscript.length} рядків із бекапу`);
+        setStatus(`Відновлено транскрипт (${STATE.lessonTranscript.length} ряд.)`, 'active');
+      }
+    } catch (_) {}
+  }
+
+  function clearTranscriptBackup() {
+    try { localStorage.removeItem(getCallBackupKey()); } catch (_) {}
+  }
+
+  function isSimilarTriggerLine(prevLine, nextLine) {
+    const a = normalizeText(prevLine).toLocaleLowerCase('uk-UA');
+    const b = normalizeText(nextLine).toLocaleLowerCase('uk-UA');
+    if (!a || !b) return false;
+    if (a === b || b.startsWith(a) || a.startsWith(b)) return true;
+    const wa = new Set(a.split(/\s+/).filter(w => w.length >= 3));
+    const wb = b.split(/\s+/).filter(w => w.length >= 3);
+    if (!wa.size || !wb.length) return false;
+    let common = 0;
+    for (const w of wb) if (wa.has(w)) common++;
+    return (common / Math.min(wa.size, wb.length)) >= 0.7;
+  }
+
+  async function runSelfCheckIfNeeded() {
+    if (!isInActiveCall() || STATE.selfCheckDone) return;
+    if (!STATE.callEnteredAt) {
+      STATE.callEnteredAt = NOW();
+      restoreTranscriptBackupIfAny();
+      return;
+    }
+    if (NOW() - STATE.callEnteredAt < 15000) return;
+    STATE.selfCheckDone = true;
+
+    const issues = [];
+    const hasAiKey = hasAnyAiAccess();
+    const count = getParticipantCount();
+    if (!STATE.captionsRoot) issues.push('субтитри ще не знайдено');
+    if (!hasAiKey) issues.push('немає жодного API-ключа ІІ');
+    if (!CONFIG.PARTICIPANT_NAME) issues.push("не вказано ім'я в Meet");
+
+    pushDiagLog(`Самоперевірка: субтитри=${STATE.captionsRoot ? 'OK' : 'Ні'}, людей=${count ?? '?'}, AI=${hasAiKey ? 'OK' : 'Ні'}`);
+    if (issues.length && (isCloudMode() || (CONFIG.BOT_TOKEN && CONFIG.CHAT_ID))) {
+      await sendTelegram(`⚠️ Самоперевірка ${CONFIG.APP_NAME || 'MeetMate'} при вході:\n• ${issues.join('\n• ')}`);
+    }
+  }
+
+  function formatDiagMessage() {
+    const hasAi = [
+      CONFIG.GEMINI_API_KEY ? 'Gemini' : '',
+      CONFIG.OPENROUTER_API_KEY ? 'OpenRouter' : '',
+      CONFIG.GROQ_API_KEY ? 'Groq' : ''
+    ].filter(Boolean).join(', ') || 'немає';
+    const cooldowns = [...STATE.modelCooldowns.entries()]
+      .filter(([, until]) => until > NOW())
+      .map(([k, until]) => `${k} (${Math.ceil((until - NOW()) / 1000)}с)`)
+      .join(', ') || 'немає';
+    const count = getParticipantCount();
+    return [
+      `🩺 Діагностика ${CONFIG.APP_NAME || 'MeetMate'}:`,
+      `• Субтитри: ${STATE.captionsRoot ? 'активні ✅' : 'не знайдено ❌'}`,
+      `• Учасників: ${count !== null ? count : 'невідомо'}`,
+      `• Рядків / слайдів: ${STATE.lessonTranscript.length} / ${STATE.slideFrames.length}`,
+      `• Провайдери ІІ: ${hasAi}`,
+      `• У паузі (cooldown): ${cooldowns}`,
+      `• Статус: ${STATE.status}`,
+      '',
+      '🧾 Останні події:',
+      ...(STATE.diagLog.length ? STATE.diagLog.slice(-12) : ['(поки порожньо)'])
+    ].join('\n');
+  }
+
+
+  const SLEEP = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+  function normalizeText(value) {
+    return String(value || '')
+      .normalize('NFC')
+      .replace(/[\u200B-\u200D\uFEFF]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function cleanReadableText(rawText) {
+    let s = String(rawText || '');
+    // Прибираємо блоки коду та зайвий markdown
+    s = s.replace(/```[a-z]*\n?/gi, '').replace(/```/g, '');
+    s = s.replace(/^\s{0,3}#{1,6}\s+/gm, '');
+    s = s.replace(/^\s*[-*_]{3,}\s*$/gm, '');
+    // Конвертуємо популярні LaTeX-вирази в нормальний читабельний текст
+    s = s.replace(/\$\$([\s\S]*?)\$\$/g, '$1');
+    s = s.replace(/\$([^$]+)\$/g, '$1');
+    s = s.replace(/\\left|\\right/g, '');
+    s = s.replace(/\\text\{([^}]*)\}/g, '$1');
+    s = s.replace(/\\mathrm\{([^}]*)\}/g, '$1');
+    for (let i = 0; i < 3; i++) {
+      s = s.replace(/\\frac\{([^{}]+)\}\{([^{}]+)\}/g, '($1)/($2)');
+      s = s.replace(/\\sqrt\{([^{}]+)\}/g, '√($1)');
+    }
+    s = s
+      .replace(/\\cdot|\\times/g, '×')
+      .replace(/\\div/g, '÷')
+      .replace(/\\approx/g, '≈')
+      .replace(/\\neq/g, '≠')
+      .replace(/\\leq|\\le/g, '≤')
+      .replace(/\\geq|\\ge/g, '≥')
+      .replace(/\\pm/g, '±')
+      .replace(/\\pi/g, 'π')
+      .replace(/\\infty/g, '∞')
+      .replace(/\\degree|\^\{\\circ\}/g, '°')
+      .replace(/\\([a-zA-Z]+)/g, '')
+      .replace(/\^2\b/g, '²')
+      .replace(/\^3\b/g, '³')
+      .replace(/\^\{2\}/g, '²')
+      .replace(/\^\{3\}/g, '³')
+      .replace(/[{}]/g, '');
+    // Markdown жирний / курсив / підкреслення / інлайн-код
+    s = s.replace(/\*\*([^*]+)\*\*/g, '$1');
+    s = s.replace(/__([^_]+)__/g, '$1');
+    s = s.replace(/(^|[\s(«"])\*([^\s*][^*]*?)\*(?=$|[\s).,!?:;»"])/gm, '$1$2');
+    s = s.replace(/`([^`]+)`/g, '$1');
+    // Заміна markdown-маркерів на акуратні буліти
+    s = s.replace(/^\s*\*\s+/gm, '• ');
+    // Залишкові поодинокі ** або $
+    s = s.replace(/\*\*/g, '').replace(/\$/g, '');
+    // Зайві порожні рядки
+    s = s.replace(/\n{3,}/g, '\n\n').trim();
+    return s;
+  }
+
+
+  function escapeRegExp(value) {
+    return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  function phraseMatches(text, phrase) {
+    const source = normalizeText(text).toLocaleLowerCase('uk-UA');
+    const rawTerm = normalizeText(phrase).toLocaleLowerCase('uk-UA');
+    if (!source || !rawTerm) return false;
+    const isPrefix = rawTerm.endsWith('*');
+    const term = isPrefix ? rawTerm.slice(0, -1) : rawTerm;
+    const pattern = escapeRegExp(term).replace(/\s+/g, '\\s+');
+    const tail = isPrefix ? '[\\p{L}\\p{N}]*' : '';
+    try {
+      return new RegExp(`(?:^|[^\\p{L}\\p{N}])${pattern}${tail}(?=$|[^\\p{L}\\p{N}])`, 'iu').test(source);
+    } catch (_) {
+      return isPrefix ? source.includes(term) : (` ${source} `).includes(` ${term} `);
+    }
+  }
+
+  function normalizePhoneticUk(word) {
+    return normalizeText(word)
+      .toLocaleLowerCase('uk-UA')
+      .replace(/[^\p{L}]/gu, '')
+      .replace(/[їіиыеє]/g, 'и')
+      .replace(/[оа]/g, 'о')
+      .replace(/жж|зж|дз|дж/g, 'ж')
+      .replace(/([\p{L}])\1+/gu, '$1');
+  }
+
+  function levenshteinDist(a, b) {
+    if (a === b) return 0;
+    const al = a.length, bl = b.length;
+    if (!al) return bl;
+    if (!bl) return al;
+    const dp = Array.from({ length: bl + 1 }, (_, i) => i);
+    for (let i = 1; i <= al; i++) {
+      let prev = dp[0];
+      dp[0] = i;
+      for (let j = 1; j <= bl; j++) {
+        const temp = dp[j];
+        dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+        prev = temp;
+      }
+    }
+    return dp[bl];
+  }
+
+  function generateBasicTriggersFromName(fullName) {
+    const words = normalizeText(fullName).split(/\s+/).map(w => w.replace(/[^\p{L}'’ʼ-]/gu, '')).filter(w => w.length >= 2);
+    const out = new Set();
+    for (const w of words) {
+      out.add(w);
+      const low = w.toLocaleLowerCase('uk-UA');
+      if (low.length >= 5) {
+        const stem = w.slice(0, -1);
+        out.add(`${stem}*`);
+      }
+      if (low.length >= 7) {
+        out.add(`${w.slice(0, -2)}*`);
+      }
+      // Часті варіанти української/російської транслітерації у субтитрах Meet
+      if (/^і/i.test(low)) out.add('И' + w.slice(1));
+      if (/^и/i.test(low)) out.add('І' + w.slice(1));
+    }
+    return [...out];
+  }
+
+  async function generateAiTriggersForName(fullName) {
+    const base = generateBasicTriggersFromName(fullName);
+    if (!fullName || !hasAnyAiAccess()) {
+      return base;
+    }
+    try {
+      const prompt = [
+        `Для українського імені та/або прізвища «${fullName}» згенеруй список тригерів для пошуку в живих субтитрах Google Meet.`,
+        'Включи: усі популярні українські відмінки, кличний відмінок, зменшувальні форми, російські відповідники та типові фонетичні спотворення/помилки розпізнавання мовлення Google Meet (напр. плутанина і/и/е, о/а, зж/ж, н/м).',
+        'Поверни ТІЛЬКИ слова через кому в один рядок, без нумерації, без пояснень і без лапок.'
+      ].join('\n');
+      const reply = await askGemini(prompt, null, {
+        thinkingLevel: 'low',
+        maxOutputTokens: 320,
+        timeout: 12000,
+        systemInstruction: 'Відповідай лише списком слів через кому в один рядок.'
+      });
+      if (!reply) return base;
+      const aiWords = cleanReadableText(reply)
+        .replace(/[\n;]+/g, ',')
+        .split(',')
+        .map(s => s.replace(/^[•\-*\d.)\s]+/, '').replace(/[«»"'`]/g, '').trim())
+        .filter(s => s.length >= 2 && s.length <= 40);
+      return [...new Set([...base, ...aiWords])].slice(0, 45);
+    } catch (_) {
+      return base;
+    }
+  }
+
+  function getMatches(line) {
+    const names = CONFIG.NAME_TRIGGERS.filter(term => phraseMatches(line, term));
+    const source = normalizeText(line).toLocaleLowerCase('uk-UA');
+    // Автоматичний фонетичний пошук за кожним словом з поля «Ім'я в Meet» (без ручних списків!).
+    if (CONFIG.PARTICIPANT_NAME) {
+      const targetWords = normalizeText(CONFIG.PARTICIPANT_NAME)
+        .split(/\s+/)
+        .map(normalizePhoneticUk)
+        .filter(w => w.length >= 4);
+      const lineWords = source.split(/[^\p{L}]+/u).filter(w => w.length >= 3);
+      for (const tw of targetWords) {
+        const maxDist = tw.length >= 7 ? 2 : 1;
+        for (const lw of lineWords) {
+          const lp = normalizePhoneticUk(lw);
+          if (!lp || Math.abs(lp.length - tw.length) > maxDist) continue;
+          if (levenshteinDist(lp, tw) <= maxDist) {
+            names.push(lw);
+            break;
+          }
+        }
+      }
+    }
+    const keywords = CONFIG.KEYWORD_TRIGGERS.filter(term => phraseMatches(line, term));
+    // Ловимо типові розриви слів у живих субтитрах Meet (напр. «контроль на» -> «контрольна», «самостій на» -> «самостійна»).
+    const splitKeywordPatterns = [
+      { label: 'контрольна', re: /(?:^|[^\p{L}\p{N}])контроль\s*н[ауіоіїю][\p{L}]*(?=$|[^\p{L}\p{N}])/iu },
+      { label: 'самостійна', re: /(?:^|[^\p{L}\p{N}])самост[іи]й\s*н[ауіоіїю][\p{L}]*(?=$|[^\p{L}\p{N}])/iu },
+      { label: 'лабораторна', re: /(?:^|[^\p{L}\p{N}])лаборатор\s*н[ауіоіїю][\p{L}]*(?=$|[^\p{L}\p{N}])/iu },
+      { label: 'практична', re: /(?:^|[^\p{L}\p{N}])практич\s*н[ауіоіїю][\p{L}]*(?=$|[^\p{L}\p{N}])/iu },
+      { label: 'перевірна', re: /(?:^|[^\p{L}\p{N}])перевір\s*н[ауіоіїю][\p{L}]*(?=$|[^\p{L}\p{N}])/iu },
+      { label: 'тест', re: /(?:^|[^\p{L}\p{N}])тест\s*(?:уван|ик|а|и|у|і|ов)[\p{L}]*(?=$|[^\p{L}\p{N}])/iu }
+    ];
+    for (const p of splitKeywordPatterns) {
+      try {
+        if (p.re.test(source)) keywords.push(p.label);
+      } catch (_) {}
+    }
+    const prepare = (CONFIG.PREPARE_TRIGGERS || []).filter(term => phraseMatches(line, term));
+    return { names: [...new Set(names)], keywords: [...new Set(keywords)], prepare: [...new Set(prepare)] };
+  }
+
+  function setStatus(message, kind = 'waiting') {
+    STATE.status = message;
+    STATE.statusKind = kind;
+    if (STATE.statusText) STATE.statusText.textContent = message;
+    if (STATE.statusDot) {
+      const colors = {
+        waiting: '#d6a33a', active: '#31b36b', alert: '#d9534f',
+        error: '#d9534f', neutral: '#8b929c'
+      };
+      STATE.statusDot.style.background = colors[kind] || colors.neutral;
+    }
+  }
+
+  function buildPanel() {
+    const mountTarget = document.body || document.documentElement;
+    if (STATE.panel || !mountTarget) return;
+
+    const host = document.createElement('div');
+    host.id = 'meet-ua-helper-host';
+    host.style.cssText = `position:fixed; z-index:2147483647; ${CONFIG.UI_POSITION} font:12px/1.35 Arial,sans-serif;`;
+    const shadow = host.attachShadow({ mode: 'open' });
+
+    // Створюємо елементи без innerHTML, щоб обійти політику Trusted Types на meet.google.com.
+    const style = document.createElement('style');
+    style.textContent = [
+      '*{box-sizing:border-box}',
+      '.panel{min-width:250px;max-width:315px;background:#20242b;color:#f4f6f8;border:1px solid #4b535e;border-radius:14px;padding:12px 13px;box-shadow:0 4px 18px #0006}',
+      '.head{display:flex;align-items:center;gap:8px;font-size:15px;font-weight:700;margin-bottom:7px}',
+      '.dot{width:10px;height:10px;border-radius:50%;background:#d6a33a;flex:none}',
+      '.status{font-size:13px;color:#d2d7de;overflow-wrap:anywhere;margin-bottom:10px}',
+      '.buttons{display:flex;gap:8px;flex-wrap:wrap}',
+      'button{border:1px solid #56606c;background:#343b45;color:#fff;border-radius:9px;padding:10px 12px;font-size:13px;font-weight:600;min-height:38px;cursor:pointer}',
+      'button:active{background:#4a5563}',
+      '.small{opacity:.75;font-size:11px;margin-top:8px}',
+      'button.on{background:#2d6a4f;border-color:#40916c}',
+      'button.off{background:#5c2b2b;border-color:#8c3b3b}',
+      '.quick-island{position:fixed;bottom:215px;right:12px;width:230px;background:#1b1f26;color:#f4f6f8;border:1px solid #4b535e;border-radius:14px;padding:10px;box-shadow:0 6px 22px #0008;display:none;flex-direction:column;gap:8px}',
+      '.quick-island.open{display:flex}',
+      '.quick-btn{width:100%;padding:12px 10px;font-size:15px;font-weight:700;border-radius:10px;text-align:center}',
+      '.quick-btn.leave{background:#9e2a2b;border-color:#c94040}',
+      '.settings-modal{position:fixed;inset:0;background:#0009;display:none;align-items:center;justify-content:center;padding:14px;z-index:2147483647}',
+      '.settings-modal.open{display:flex}',
+      '.settings-card{width:100%;max-width:360px;max-height:88vh;overflow-y:auto;background:#1e222a;color:#f4f6f8;border:1px solid #4b535e;border-radius:14px;padding:14px;box-shadow:0 8px 30px #000a;display:flex;flex-direction:column;gap:10px}',
+      '.settings-title{font-size:16px;font-weight:700}',
+      '.settings-field{display:flex;flex-direction:column;gap:4px;font-size:12px;color:#cfd5dd}',
+      '.settings-field input[type="text"],.settings-field input[type="password"],.settings-field input[type="number"]{width:100%;padding:8px 10px;border-radius:8px;border:1px solid #4f5864;background:#14171d;color:#fff;font-size:13px}',
+      '.settings-row{display:flex;align-items:center;gap:8px;font-size:13px;color:#e4e8ee}',
+      '.settings-actions{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;margin-top:4px}',
+      '.sched-card{width:100%;max-width:520px;max-height:92vh;overflow-y:auto;background:#1e222a;color:#f4f6f8;border:1px solid #4b535e;border-radius:14px;padding:14px;box-shadow:0 8px 30px #000a;display:flex;flex-direction:column;gap:10px}',
+      '.sched-textarea{width:100%;min-height:110px;padding:8px 10px;border-radius:8px;border:1px solid #4f5864;background:#14171d;color:#fff;font:12px/1.4 ui-monospace,Consolas,monospace;resize:vertical}',
+      '.sched-row{display:flex;gap:6px;flex-wrap:wrap;align-items:center}',
+      '.sched-row select,.sched-row input{padding:7px 8px;border-radius:8px;border:1px solid #4f5864;background:#14171d;color:#fff;font-size:12px}',
+      '.sched-hint{font-size:11px;color:#aeb6c2;line-height:1.35}',
+      '.sched-status{font-size:12px;color:#9ed5b5;min-height:16px}'
+    ].join('');
+
+    const panel = document.createElement('div');
+    panel.className = 'panel';
+
+    const head = document.createElement('div');
+    head.className = 'head';
+    const dot = document.createElement('span');
+    dot.className = 'dot';
+    const title = document.createElement('span');
+    title.textContent = CONFIG.APP_NAME || 'MeetMate';
+    head.append(dot, title);
+
+    const statusEl = document.createElement('div');
+    statusEl.className = 'status';
+    statusEl.textContent = 'Пошук субтитрів…';
+
+    const buttons = document.createElement('div');
+    buttons.className = 'buttons';
+
+    const tgBtn = document.createElement('button');
+    tgBtn.id = 'tg';
+    tgBtn.textContent = 'Тест TG';
+
+    const aiBtn = document.createElement('button');
+    aiBtn.id = 'ai';
+    aiBtn.textContent = 'Тест Gemini';
+
+    const summaryBtn = document.createElement('button');
+    summaryBtn.id = 'summary';
+    summaryBtn.textContent = 'Конспект';
+
+    const quickToggleBtn = document.createElement('button');
+    quickToggleBtn.id = 'quick-toggle';
+    quickToggleBtn.textContent = 'Пульт';
+
+    const clearBtn = document.createElement('button');
+    clearBtn.id = 'clear';
+    clearBtn.textContent = 'Очистити';
+
+    buttons.append(tgBtn, aiBtn, summaryBtn, quickToggleBtn, clearBtn);
+
+    const small = document.createElement('div');
+    small.className = 'small';
+    small.textContent = 'Працює лише у відкритій вкладці Meet';
+
+    panel.append(head, statusEl, buttons, small);
+
+    // Додатковий мобільний острівець швидкого керування
+    const quickIsland = document.createElement('div');
+    quickIsland.className = 'quick-island';
+
+    const quickCamBtn = document.createElement('button');
+    quickCamBtn.className = 'quick-btn';
+    quickCamBtn.textContent = 'Камера';
+
+    const quickMicBtn = document.createElement('button');
+    quickMicBtn.className = 'quick-btn';
+    quickMicBtn.textContent = 'Мікрофон';
+
+    const quickChatBtn = document.createElement('button');
+    quickChatBtn.className = 'quick-btn';
+    quickChatBtn.textContent = 'Чат';
+
+    const quickLeaveBtn = document.createElement('button');
+    quickLeaveBtn.className = 'quick-btn leave';
+    quickLeaveBtn.textContent = 'Вихід з конференції';
+
+    const quickSettingsBtn = document.createElement('button');
+    quickSettingsBtn.className = 'quick-btn';
+    quickSettingsBtn.textContent = '⚙️ Налаштування';
+
+    quickIsland.append(quickCamBtn, quickMicBtn, quickChatBtn, quickSettingsBtn, quickLeaveBtn);
+
+    const settingsModal = document.createElement('div');
+    settingsModal.className = 'settings-modal';
+    const settingsCard = document.createElement('div');
+    settingsCard.className = 'settings-card';
+    const settingsTitle = document.createElement('div');
+    settingsTitle.className = 'settings-title';
+    settingsTitle.textContent = `Налаштування ${CONFIG.APP_NAME || 'MeetMate'}`;
+
+    function makeField(labelText, type, value, placeholder = '') {
+      const wrap = document.createElement('label');
+      wrap.className = 'settings-field';
+      const span = document.createElement('span');
+      span.textContent = labelText;
+      const input = document.createElement('input');
+      input.type = type;
+      input.value = value == null ? '' : String(value);
+      if (placeholder) input.placeholder = placeholder;
+      wrap.append(span, input);
+      return { wrap, input };
+    }
+
+    const fAppName = makeField('Назва помічника', 'text', CONFIG.APP_NAME || 'MeetMate', 'MeetMate');
+    const fCloudUrl = makeField('Cloud Server URL (опціонально — без ключів)', 'text', CONFIG.CLOUD_URL || '', 'https://meetmate.workers.dev');
+    const fPairCode = makeField('Код прив’язки від бота (6 цифр)', 'text', '', '123456');
+    const pairBtn = document.createElement('button');
+    pairBtn.textContent = CONFIG.CLOUD_TOKEN ? '🔗 Cloud підключено ✅ (оновити)' : '🔗 Підключити через код';
+    pairBtn.style.marginTop = '-4px';
+    const fBot = makeField('Telegram BOT_TOKEN', 'password', CONFIG.BOT_TOKEN, '123456:ABC...');
+    const fChat = makeField('Telegram CHAT_ID', 'text', CONFIG.CHAT_ID, '123456789');
+    const fGem = makeField('GEMINI_API_KEY', 'password', CONFIG.GEMINI_API_KEY, 'AIza...');
+    const fOpenRouter = makeField('OPENROUTER_API_KEY (необов.)', 'password', CONFIG.OPENROUTER_API_KEY, 'sk-or-v1-...');
+    const fGroq = makeField('GROQ_API_KEY (необов.)', 'password', CONFIG.GROQ_API_KEY, 'gsk_...');
+    const fName = makeField("Ім'я та прізвище в Meet", 'text', CONFIG.PARTICIPANT_NAME, 'Напр. Петренко Іван');
+    const fTriggers = makeField('Тригери імені (автоматично — необов’язково)', 'text', (CONFIG.NAME_TRIGGERS || []).join(', '), 'Залиш порожнім — згенеруються самі');
+    const autoTrigBtn = document.createElement('button');
+    autoTrigBtn.textContent = '✨ Автопідбір варіацій імені (ІІ)';
+    autoTrigBtn.style.marginTop = '-4px';
+    const fSilence = makeField('Сповіщення про тишу (хв, 0=вимк)', 'number', CONFIG.SILENCE_ALERT_MIN);
+    const fLobby = makeField('Таймаут лобі (хв)', 'number', CONFIG.LOBBY_TIMEOUT_MIN);
+
+    const autoLeaveRow = document.createElement('label');
+    autoLeaveRow.className = 'settings-row';
+    const fAutoLeave = document.createElement('input');
+    fAutoLeave.type = 'checkbox';
+    fAutoLeave.checked = Boolean(CONFIG.AUTO_LEAVE_AT_END);
+    const autoLeaveTxt = document.createElement('span');
+    autoLeaveTxt.textContent = 'Автовихід у кінці уроку';
+    autoLeaveRow.append(fAutoLeave, autoLeaveTxt);
+
+    const settingsActions = document.createElement('div');
+    settingsActions.className = 'settings-actions';
+    const cancelSetBtn = document.createElement('button');
+    cancelSetBtn.textContent = 'Скасувати';
+    const saveSetBtn = document.createElement('button');
+    saveSetBtn.className = 'on';
+    saveSetBtn.textContent = 'Зберегти';
+    settingsActions.append(cancelSetBtn, saveSetBtn);
+
+    const openSchedBtn = document.createElement('button');
+    openSchedBtn.className = 'quick-btn';
+    openSchedBtn.textContent = '📅 Посилання і розклад';
+
+    settingsCard.append(
+      settingsTitle, fAppName.wrap, fCloudUrl.wrap, fPairCode.wrap, pairBtn, fBot.wrap, fChat.wrap, fGem.wrap, fOpenRouter.wrap, fGroq.wrap, fName.wrap, fTriggers.wrap, autoTrigBtn,
+      fSilence.wrap, fLobby.wrap, autoLeaveRow, openSchedBtn, settingsActions
+    );
+    settingsModal.appendChild(settingsCard);
+
+    // Модальне вікно редактора посилань і розкладу (вбудований «Блокнот» + імпорт файлу/фото)
+    const schedModal = document.createElement('div');
+    schedModal.className = 'settings-modal';
+    const schedCard = document.createElement('div');
+    schedCard.className = 'sched-card';
+    const schedTitle = document.createElement('div');
+    schedTitle.className = 'settings-title';
+    schedTitle.textContent = `📅 Посилання і розклад (${CONFIG.APP_NAME || 'MeetMate'})`;
+
+    const linksLabel = document.createElement('div');
+    linksLabel.className = 'settings-field';
+    const linksLabelTxt = document.createElement('span');
+    linksLabelTxt.textContent = 'Блокнот посилань (назва зверху, посилання знизу):';
+    const linksArea = document.createElement('textarea');
+    linksArea.className = 'sched-textarea';
+    linksArea.placeholder = 'Приклад:\nМатематика\nhttps://meet.google.com/xxx-xxxx-xxx';
+    linksLabel.append(linksLabelTxt, linksArea);
+
+    const linksBtns = document.createElement('div');
+    linksBtns.className = 'sched-row';
+    const importLinksBtn = document.createElement('button');
+    importLinksBtn.textContent = '📄 Імпорт .txt';
+    const exportLinksBtn = document.createElement('button');
+    exportLinksBtn.textContent = '💾 Зберегти .txt';
+    const linksFileInput = document.createElement('input');
+    linksFileInput.type = 'file';
+    linksFileInput.accept = '.txt,text/plain';
+    linksFileInput.style.display = 'none';
+    linksBtns.append(importLinksBtn, exportLinksBtn, linksFileInput);
+
+    const schedLabel = document.createElement('div');
+    schedLabel.className = 'settings-field';
+    const schedLabelTxt = document.createElement('span');
+    schedLabelTxt.textContent = 'Розклад (день[A/B] початок-кінець | предмет | посилання):';
+    const schedArea = document.createElement('textarea');
+    schedArea.className = 'sched-textarea';
+    schedArea.style.minHeight = '145px';
+    schedArea.placeholder = 'Приклад: 1 08:30-09:15 | Математика | https://meet.google.com/xxx-xxxx-xxx';
+    const schedHint = document.createElement('div');
+    schedHint.className = 'sched-hint';
+    schedHint.textContent = 'Дні: 1=Пн, 2=Вт, 3=Ср, 4=Чт, 5=Пт. Для чергування тижнів можна 3A або 3B. Якщо посилання не вказано в рядку, воно підтягнеться з Блокнота вище за назвою предмета.';
+    schedLabel.append(schedLabelTxt, schedArea, schedHint);
+
+    const weekAnchorRow = document.createElement('div');
+    weekAnchorRow.className = 'sched-row';
+    const weekAnchorLabel = document.createElement('span');
+    weekAnchorLabel.textContent = 'Опорний тиждень:';
+    weekAnchorLabel.style.fontSize = '12px';
+    const weekAnchorDate = document.createElement('input');
+    weekAnchorDate.type = 'date';
+    weekAnchorDate.value = CONFIG.WEEK_ANCHOR_DATE || '2026-12-14';
+    const weekAnchorType = document.createElement('select');
+    [['A','Це тиждень A'],['B','Це тиждень B']].forEach(([v,t]) => {
+      const option = document.createElement('option'); option.value = v; option.textContent = t;
+      weekAnchorType.appendChild(option);
+    });
+    weekAnchorType.value = CONFIG.WEEK_ANCHOR_TYPE || 'A';
+    const weekAnchorHint = document.createElement('div');
+    weekAnchorHint.className = 'sched-hint';
+    weekAnchorHint.textContent = 'Вкажи дату понеділка, який належить до обраного типу тижня. Це налаштування потрібне лише для уроків із позначками A/B.';
+    weekAnchorRow.append(weekAnchorLabel, weekAnchorDate, weekAnchorType);
+
+    // Швидке додавання одного уроку кнопкою
+    const addRow = document.createElement('div');
+    addRow.className = 'sched-row';
+    const addDay = document.createElement('select');
+    [['1','Пн'],['2','Вт'],['3','Ср'],['4','Чт'],['5','Пт']].forEach(([v,t]) => {
+      const o = document.createElement('option'); o.value = v; o.textContent = t; addDay.appendChild(o);
+    });
+    const addWeek = document.createElement('select');
+    [['','Щотижня'],['A','Тижд. A'],['B','Тижд. B']].forEach(([v,t]) => {
+      const o = document.createElement('option'); o.value = v; o.textContent = t; addWeek.appendChild(o);
+    });
+    const addStart = document.createElement('input');
+    addStart.type = 'time'; addStart.value = '08:30';
+    const addEnd = document.createElement('input');
+    addEnd.type = 'time'; addEnd.value = '09:15';
+    const addSubj = document.createElement('input');
+    addSubj.type = 'text'; addSubj.placeholder = 'Предмет'; addSubj.style.flex = '1'; addSubj.style.minWidth = '110px';
+    const addBtn = document.createElement('button');
+    addBtn.textContent = '+ Додати';
+    addRow.append(addDay, addWeek, addStart, addEnd, addSubj, addBtn);
+
+    const importBtns = document.createElement('div');
+    importBtns.className = 'sched-row';
+    const photoSchedBtn = document.createElement('button');
+    photoSchedBtn.textContent = '📷 З фото розкладу (Gemini)';
+    const fileSchedBtn = document.createElement('button');
+    fileSchedBtn.textContent = '📂 Імпорт JSON/TXT';
+    const resetSchedBtn = document.createElement('button');
+    resetSchedBtn.textContent = '🗑 Очистити все';
+    const photoSchedInput = document.createElement('input');
+    photoSchedInput.type = 'file';
+    photoSchedInput.accept = 'image/*';
+    photoSchedInput.style.display = 'none';
+    const fileSchedInput = document.createElement('input');
+    fileSchedInput.type = 'file';
+    fileSchedInput.accept = '.txt,.json,text/plain,application/json';
+    fileSchedInput.style.display = 'none';
+    importBtns.append(photoSchedBtn, fileSchedBtn, resetSchedBtn, photoSchedInput, fileSchedInput);
+
+    const schedStatus = document.createElement('div');
+    schedStatus.className = 'sched-status';
+
+    const schedActions = document.createElement('div');
+    schedActions.className = 'settings-actions';
+    const cancelSchedBtn = document.createElement('button');
+    cancelSchedBtn.textContent = 'Закрити';
+    const saveSchedBtn = document.createElement('button');
+    saveSchedBtn.className = 'on';
+    saveSchedBtn.textContent = 'Зберегти розклад';
+    schedActions.append(cancelSchedBtn, saveSchedBtn);
+
+    schedCard.append(
+      schedTitle, linksLabel, linksBtns, schedLabel, weekAnchorRow, weekAnchorHint, addRow, importBtns, schedStatus, schedActions
+    );
+    schedModal.appendChild(schedCard);
+
+    shadow.append(style, quickIsland, panel, settingsModal, schedModal);
+    mountTarget.appendChild(host);
+
+    STATE.panel = host;
+    STATE.statusText = statusEl;
+    STATE.statusDot = dot;
+    STATE.quickIsland = quickIsland;
+    STATE.quickToggleBtn = quickToggleBtn;
+    STATE.quickCamBtn = quickCamBtn;
+    STATE.quickMicBtn = quickMicBtn;
+    STATE.titleEl = title;
+    STATE.settingsTitleEl = settingsTitle;
+    STATE.schedTitleEl = schedTitle;
+
+    quickToggleBtn.addEventListener('click', () => {
+      STATE.quickIslandOpen = !STATE.quickIslandOpen;
+      quickIsland.classList.toggle('open', STATE.quickIslandOpen);
+      quickToggleBtn.classList.toggle('on', STATE.quickIslandOpen);
+      syncQuickIslandButtons();
+    });
+    quickCamBtn.addEventListener('click', () => {
+      const btn = findCameraControlButton();
+      if (btn) {
+        btn.click();
+        window.setTimeout(syncQuickIslandButtons, 180);
+      } else {
+        setStatus('Кнопку камери не знайдено', 'waiting');
+      }
+    });
+    quickMicBtn.addEventListener('click', () => {
+      const btn = findMicControlButton();
+      if (btn) {
+        btn.click();
+        window.setTimeout(syncQuickIslandButtons, 180);
+      } else {
+        setStatus('Кнопку мікрофона не знайдено', 'waiting');
+      }
+    });
+    quickChatBtn.addEventListener('click', async () => {
+      const ok = await ensureMeetChatOpen();
+      setStatus(ok ? 'Чат відкрито' : 'Кнопку чату не знайдено', ok ? 'active' : 'waiting');
+    });
+    quickSettingsBtn.addEventListener('click', () => {
+      fAppName.input.value = CONFIG.APP_NAME || 'MeetMate';
+      fCloudUrl.input.value = CONFIG.CLOUD_URL || '';
+      pairBtn.textContent = CONFIG.CLOUD_TOKEN ? '🔗 Cloud підключено ✅ (оновити)' : '🔗 Підключити через код';
+      fBot.input.value = CONFIG.BOT_TOKEN || '';
+      fChat.input.value = CONFIG.CHAT_ID || '';
+      fGem.input.value = CONFIG.GEMINI_API_KEY || '';
+      fOpenRouter.input.value = CONFIG.OPENROUTER_API_KEY || '';
+      fGroq.input.value = CONFIG.GROQ_API_KEY || '';
+      fName.input.value = CONFIG.PARTICIPANT_NAME || '';
+      fTriggers.input.value = (CONFIG.NAME_TRIGGERS || []).join(', ');
+      fSilence.input.value = String(CONFIG.SILENCE_ALERT_MIN ?? 4);
+      fLobby.input.value = String(CONFIG.LOBBY_TIMEOUT_MIN ?? 12);
+      fAutoLeave.checked = Boolean(CONFIG.AUTO_LEAVE_AT_END);
+      settingsModal.classList.add('open');
+    });
+    pairBtn.addEventListener('click', async () => {
+      const base = fCloudUrl.input.value.trim().replace(/\/+$/, '');
+      const code6 = fPairCode.input.value.replace(/\D/g, '');
+      if (!/^https:\/\//i.test(base)) {
+        setStatus('Вкажи https:// адресу Cloud Worker', 'error');
+        return;
+      }
+      if (code6.length !== 6) {
+        setStatus('Введи 6-значний код від бота (/start)', 'waiting');
+        return;
+      }
+      pairBtn.disabled = true;
+      pairBtn.textContent = '⏳ Підключаю…';
+      try {
+        const res = await gmRequest({
+          method: 'POST',
+          url: `${base}/api/pair`,
+          headers: { 'Content-Type': 'application/json' },
+          data: JSON.stringify({ code: code6 })
+        });
+        const data = JSON.parse(res.responseText || '{}');
+        if (res.status >= 200 && res.status < 300 && data.ok && data.token) {
+          CONFIG.CLOUD_URL = base;
+          CONFIG.CLOUD_TOKEN = data.token;
+          saveSettingsObject({ CLOUD_URL: base, CLOUD_TOKEN: data.token });
+          fPairCode.input.value = '';
+          pairBtn.textContent = '🔗 Cloud підключено ✅ (оновити)';
+          setStatus('Cloud підключено — ключі не потрібні ✅', 'active');
+        } else {
+          setStatus(data.error || 'Помилка коду прив’язки', 'error');
+          pairBtn.textContent = '🔗 Підключити через код';
+        }
+      } catch (err) {
+        setStatus('Не вдалося з’єднатися з Cloud Worker', 'error');
+        pairBtn.textContent = '🔗 Підключити через код';
+      } finally {
+        pairBtn.disabled = false;
+      }
+    });
+    autoTrigBtn.addEventListener('click', async () => {
+      const nameVal = fName.input.value.trim();
+      if (!nameVal) {
+        setStatus("Спочатку впиши ім'я та прізвище", 'waiting');
+        return;
+      }
+      autoTrigBtn.disabled = true;
+      autoTrigBtn.textContent = '⏳ Генерую варіації…';
+      // Тимчасово підставляємо введені ключі, щоб ІІ працював ще до натискання «Зберегти»
+      if (fGem.input.value.trim()) CONFIG.GEMINI_API_KEY = fGem.input.value.trim();
+      if (fOpenRouter.input.value.trim()) CONFIG.OPENROUTER_API_KEY = fOpenRouter.input.value.trim();
+      if (fGroq.input.value.trim()) CONFIG.GROQ_API_KEY = fGroq.input.value.trim();
+      try {
+        const generated = await generateAiTriggersForName(nameVal);
+        fTriggers.input.value = generated.join(', ');
+        setStatus(`Згенеровано варіацій: ${generated.length}`, 'active');
+      } finally {
+        autoTrigBtn.disabled = false;
+        autoTrigBtn.textContent = '✨ Автопідбір варіацій імені (ІІ)';
+      }
+    });
+    cancelSetBtn.addEventListener('click', () => {
+      settingsModal.classList.remove('open');
+    });
+    settingsModal.addEventListener('click', e => {
+      if (e.target === settingsModal) settingsModal.classList.remove('open');
+    });
+    saveSetBtn.addEventListener('click', async () => {
+      const newName = fName.input.value.trim() || CONFIG.PARTICIPANT_NAME;
+      const nameChanged = newName && newName !== CONFIG.PARTICIPANT_NAME;
+      let triggers = fTriggers.input.value.split(',').map(s => s.trim()).filter(Boolean);
+      const appName = fAppName.input.value.trim() || 'MeetMate';
+      if (fGem.input.value.trim()) CONFIG.GEMINI_API_KEY = fGem.input.value.trim();
+      if (fOpenRouter.input.value.trim()) CONFIG.OPENROUTER_API_KEY = fOpenRouter.input.value.trim();
+      if (fGroq.input.value.trim()) CONFIG.GROQ_API_KEY = fGroq.input.value.trim();
+      if (newName && (!triggers.length || nameChanged)) {
+        saveSetBtn.disabled = true;
+        saveSetBtn.textContent = 'Генерую…';
+        triggers = await generateAiTriggersForName(newName);
+        fTriggers.input.value = triggers.join(', ');
+        saveSetBtn.disabled = false;
+        saveSetBtn.textContent = 'Зберегти';
+      }
+      const data = {
+        APP_NAME: appName,
+        CLOUD_URL: fCloudUrl.input.value.trim().replace(/\/+$/, ''),
+        CLOUD_TOKEN: CONFIG.CLOUD_TOKEN || '',
+        BOT_TOKEN: fBot.input.value.trim(),
+        CHAT_ID: fChat.input.value.trim(),
+        GEMINI_API_KEY: fGem.input.value.trim(),
+        OPENROUTER_API_KEY: fOpenRouter.input.value.trim(),
+        GROQ_API_KEY: fGroq.input.value.trim(),
+        PARTICIPANT_NAME: newName,
+        NAME_TRIGGERS: triggers,
+        SILENCE_ALERT_MIN: Math.max(0, Number(fSilence.input.value) || 0),
+        LOBBY_TIMEOUT_MIN: Math.max(1, Number(fLobby.input.value) || 12),
+        AUTO_LEAVE_AT_END: Boolean(fAutoLeave.checked)
+      };
+      Object.assign(CONFIG, data);
+      if (STATE.titleEl) STATE.titleEl.textContent = CONFIG.APP_NAME;
+      if (STATE.settingsTitleEl) STATE.settingsTitleEl.textContent = `Налаштування ${CONFIG.APP_NAME}`;
+      if (STATE.schedTitleEl) STATE.schedTitleEl.textContent = `📅 Посилання і розклад (${CONFIG.APP_NAME})`;
+      saveSettingsObject(data);
+      settingsModal.classList.remove('open');
+      setStatus('Налаштування збережено', 'active');
+    });
+
+    openSchedBtn.addEventListener('click', () => {
+      linksArea.value = extractSubjectLinksText(CONFIG.LESSON_SCHEDULE);
+      schedArea.value = formatScheduleEditorText(CONFIG.LESSON_SCHEDULE);
+      weekAnchorDate.value = CONFIG.WEEK_ANCHOR_DATE || '2026-12-14';
+      weekAnchorType.value = CONFIG.WEEK_ANCHOR_TYPE || 'A';
+      schedStatus.textContent = `Уроків у розкладі: ${(CONFIG.LESSON_SCHEDULE || []).length}`;
+      schedModal.classList.add('open');
+    });
+    cancelSchedBtn.addEventListener('click', () => {
+      schedModal.classList.remove('open');
+    });
+    schedModal.addEventListener('click', e => {
+      if (e.target === schedModal) schedModal.classList.remove('open');
+    });
+
+    importLinksBtn.addEventListener('click', () => linksFileInput.click());
+    linksFileInput.addEventListener('change', async () => {
+      const file = linksFileInput.files && linksFileInput.files[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        linksArea.value = text.trim();
+        const found = parseSubjectLinksText(text).size;
+        schedStatus.textContent = `Імпортовано посилань: ${found}`;
+      } catch (_) {
+        schedStatus.textContent = 'Не вдалося прочитати .txt файл';
+      }
+      linksFileInput.value = '';
+    });
+    exportLinksBtn.addEventListener('click', () => {
+      const content = linksArea.value.trim() || extractSubjectLinksText(CONFIG.LESSON_SCHEDULE);
+      downloadTextFile('meet_links.txt', content);
+      schedStatus.textContent = 'Файл meet_links.txt збережено';
+    });
+
+    addBtn.addEventListener('click', () => {
+      const subj = addSubj.value.trim();
+      const s = addStart.value || '08:30';
+      const e = addEnd.value || '09:15';
+      if (!subj) {
+        schedStatus.textContent = 'Впиши назву предмета';
+        return;
+      }
+      const linksMap = parseSubjectLinksText(linksArea.value);
+      const url = linksMap.get(subj) || '';
+      const line = `${addDay.value}${addWeek.value} ${s}-${e} | ${subj}${url ? ' | ' + url : ''}`;
+      schedArea.value = (schedArea.value.trim() ? schedArea.value.trim() + '\n' : '') + line;
+      addSubj.value = '';
+      schedStatus.textContent = url ? `Додано: ${subj}` : `Додано: ${subj} (перевір посилання в Блокноті)`;
+    });
+
+    fileSchedBtn.addEventListener('click', () => fileSchedInput.click());
+    fileSchedInput.addEventListener('change', async () => {
+      const file = fileSchedInput.files && fileSchedInput.files[0];
+      if (!file) return;
+      try {
+        const raw = (await file.text()).trim();
+        if (raw.startsWith('[')) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) {
+            schedArea.value = formatScheduleEditorText(parsed);
+            if (!linksArea.value.trim()) linksArea.value = extractSubjectLinksText(parsed);
+            schedStatus.textContent = `Завантажено уроків із JSON: ${parsed.length}`;
+          }
+        } else {
+          schedArea.value = raw;
+          schedStatus.textContent = 'Текст розкладу завантажено — натисни «Зберегти розклад»';
+        }
+      } catch (_) {
+        schedStatus.textContent = 'Помилка читання файлу розкладу';
+      }
+      fileSchedInput.value = '';
+    });
+
+    photoSchedBtn.addEventListener('click', () => photoSchedInput.click());
+    photoSchedInput.addEventListener('change', async () => {
+      const file = photoSchedInput.files && photoSchedInput.files[0];
+      if (!file) return;
+      if (!CONFIG.GEMINI_API_KEY) {
+        schedStatus.textContent = 'Спочатку впиши GEMINI_API_KEY у налаштуваннях';
+        photoSchedInput.value = '';
+        return;
+      }
+      schedStatus.textContent = 'Розпізнаю розклад з фото через Gemini…';
+      try {
+        const dataUrl = await readFileAsDataUrl(file);
+        const [meta, base64] = dataUrl.split(',');
+        const mimeMatch = /data:([^;]+);base64/.exec(meta || '');
+        const img = { base64, mimeType: mimeMatch ? mimeMatch[1] : 'image/jpeg' };
+        const linksText = linksArea.value.trim() || extractSubjectLinksText(CONFIG.LESSON_SCHEDULE);
+        const prompt = [
+          'Розпізнай шкільний розклад з цього фото.',
+          'Поверни ТІЛЬКИ рядки у форматі (по одному уроку на рядок, без заголовків, без ``` і без пояснень):',
+          'ДЕНЬ ПОЧАТОК-КІНЕЦЬ | ПРЕДМЕТ | ПОСИЛАННЯ',
+          'Де ДЕНЬ: 1=Пн, 2=Вт, 3=Ср, 4=Чт, 5=Пт (якщо є тижні A/B — пиши 3A або 3B).',
+          'Час указуй ЛИШЕ якщо він чітко видно на фото. НІКОЛИ не вигадуй час, тривалість або день. Якщо час не видно — пропусти цей урок і вкажи його в окремому списку NEEDS_MANUAL_CHECK після рядків.',
+          'Підбери ПОСИЛАННЯ зі списку нижче за назвою предмета:',
+          linksText || '(список посилань порожній)',
+          'Використовуй лише точні посилання зі списку. Не підбирай і не створюй URL самостійно. Якщо предмет або час не вдається впевнено прочитати — не додавай урок.'
+        ].join('\n');
+        const reply = await askGemini(prompt, img, { thinkingLevel: 'medium', maxOutputTokens: 2000, timeout: 35000 });
+        if (reply) {
+          const clean = reply.replace(/```[a-z]*|```/gi, '').trim();
+          schedArea.value = clean.split(/\r?\n/).filter(line => /^[1-7]\s*[ABАВ]?\s+\d{2}:\d{2}/i.test(line.trim())).join('\n');
+          const count = parseScheduleEditorText(clean, parseSubjectLinksText(linksText)).length;
+          schedStatus.textContent = `Розпізнано валідних уроків: ${count}. Перевір фото: уроки з нечітким часом не додані. Потім натисни «Зберегти розклад».`;
+        } else {
+          schedStatus.textContent = 'Gemini не зміг розпізнати фото';
+        }
+      } catch (_) {
+        schedStatus.textContent = 'Помилка обробки фото';
+      }
+      photoSchedInput.value = '';
+    });
+
+    resetSchedBtn.addEventListener('click', () => {
+      CONFIG.LESSON_SCHEDULE = [];
+      linksArea.value = '';
+      schedArea.value = '';
+      saveSettingsObject({ LESSON_SCHEDULE: [] });
+      schedStatus.textContent = 'Розклад і посилання очищено';
+    });
+
+    saveSchedBtn.addEventListener('click', () => {
+      const linksMap = parseSubjectLinksText(linksArea.value);
+      const parsed = parseScheduleEditorText(schedArea.value, linksMap);
+      if (!parsed.length) {
+        schedStatus.textContent = 'Не знайдено валідних уроків. Перевір формат, час і посилання meet.google.com.';
+        return;
+      }
+      const anchorParts = String(weekAnchorDate.value || '').split('-').map(Number);
+      const anchorCheck = anchorParts.length === 3 ? new Date(anchorParts[0], anchorParts[1] - 1, anchorParts[2]) : null;
+      if (!anchorCheck || !/^\d{4}-\d{2}-\d{2}$/.test(weekAnchorDate.value) ||
+          anchorCheck.getFullYear() !== anchorParts[0] || anchorCheck.getMonth() !== anchorParts[1] - 1 || anchorCheck.getDate() !== anchorParts[2]) {
+        schedStatus.textContent = 'Вкажи коректну опорну дату тижня A/B.';
+        return;
+      }
+      CONFIG.LESSON_SCHEDULE = parsed;
+      CONFIG.WEEK_ANCHOR_DATE = weekAnchorDate.value;
+      CONFIG.WEEK_ANCHOR_TYPE = weekAnchorType.value === 'B' ? 'B' : 'A';
+      saveSettingsObject({ LESSON_SCHEDULE: parsed, WEEK_ANCHOR_DATE: CONFIG.WEEK_ANCHOR_DATE, WEEK_ANCHOR_TYPE: CONFIG.WEEK_ANCHOR_TYPE });
+      schedStatus.textContent = `Збережено уроків: ${parsed.length}`;
+      setStatus(`Розклад оновлено (${parsed.length} уроків)`, 'active');
+      window.setTimeout(() => schedModal.classList.remove('open'), 600);
+    });
+    quickLeaveBtn.addEventListener('click', () => {
+      leaveCallAndReset('🚪 Вийшов із Google Meet з панелі швидкого керування.');
+    });
+
+    tgBtn.addEventListener('click', async () => {
+      const ok = await sendTelegram(`✅ Тестове повідомлення: ${CONFIG.APP_NAME || 'MeetMate'} підключений.`);
+      setStatus(ok ? 'Telegram підключений' : 'Помилка Telegram — перевір ключі', ok ? 'active' : 'error');
+    });
+    aiBtn.addEventListener('click', async () => {
+      setStatus('Перевіряю Gemini…', 'waiting');
+      const result = await askGemini('Скажи одним коротким реченням українською: Gemini API працює.');
+      if (result) setStatus('AI підключений і відповідає ✅', 'active');
+    });
+    summaryBtn.addEventListener('click', async () => {
+      await generateAndSendLessonSummary({ manual: true });
+    });
+    clearBtn.addEventListener('click', () => {
+      STATE.buffer = [];
+      STATE.lessonTranscript = [];
+      STATE.recentLines.clear();
+      setStatus('Буфер очищено', 'neutral');
+    });
+  }
+
+  function gmRequest(options) {
+    return new Promise((resolve, reject) => {
+      if (typeof GM_xmlhttpRequest !== 'function') {
+        reject(new Error('GM_xmlhttpRequest недоступний. Перевір @grant у Tampermonkey.'));
+        return;
+      }
+      GM_xmlhttpRequest({
+        timeout: 18000,
+        ...options,
+        onload: response => resolve(response),
+        onerror: () => reject(new Error('Мережева помилка')),
+        ontimeout: () => reject(new Error('Час очікування запиту вичерпано'))
+      });
+    });
+  }
+
+  function isCloudMode() {
+    return Boolean(CONFIG.CLOUD_URL && CONFIG.CLOUD_TOKEN);
+  }
+
+  function hasAnyAiAccess() {
+    return isCloudMode() || hasAnyAiAccess();
+  }
+
+  async function cloudPost(path, body, timeout = 25000) {
+    const res = await gmRequest({
+      method: 'POST',
+      timeout,
+      url: `${CONFIG.CLOUD_URL.replace(/\/+$/, '')}${path}`,
+      headers: {
+        'Content-Type': 'application/json',
+        'X-MeetMate-Token': CONFIG.CLOUD_TOKEN
+      },
+      data: JSON.stringify(body || {})
+    });
+    const data = JSON.parse(res.responseText || '{}');
+    if (res.status < 200 || res.status >= 300 || data.ok === false) {
+      const err = new Error(data.error || `Cloud HTTP ${res.status}`);
+      err.status = res.status;
+      throw err;
+    }
+    return data;
+  }
+
+  async function sendTelegram(message, extra = {}) {
+    if (!CONFIG.SEND_TO_TELEGRAM) return true;
+    if (isCloudMode()) {
+      try {
+        const res = await cloudPost('/api/send', { text: String(message || '').slice(0, 3900), extra }, 15000);
+        return res.result || true;
+      } catch (err) {
+        console.warn('[MeetMate] Cloud send:', err);
+        setStatus(`Cloud TG: ${err.message}`, 'error');
+        return null;
+      }
+    }
+    if (!CONFIG.BOT_TOKEN || !CONFIG.CHAT_ID) {
+      setStatus('Заповни BOT_TOKEN і CHAT_ID', 'error');
+      return null;
+    }
+
+    const url = `https://api.telegram.org/bot${CONFIG.BOT_TOKEN}/sendMessage`;
+    const text = String(message || '').slice(0, 3900);
+    try {
+      const response = await gmRequest({
+        method: 'POST',
+        url,
+        headers: { 'Content-Type': 'application/json' },
+        data: JSON.stringify({ chat_id: CONFIG.CHAT_ID, text, ...extra })
+      });
+      if (response.status < 200 || response.status >= 300) {
+        throw new Error(`Telegram HTTP ${response.status}`);
+      }
+      const payload = JSON.parse(response.responseText || '{}');
+      if (payload.ok !== true) throw new Error(payload.description || 'Telegram повернув ok=false');
+      return payload.result || true;
+    } catch (error) {
+      console.warn('[MeetMate] Telegram:', error);
+      setStatus(`Telegram: ${error.message}`, 'error');
+      return null;
+    }
+  }
+
+  async function sendTelegramPhoto(imageData, caption = '') {
+    if (!CONFIG.SEND_TO_TELEGRAM) return false;
+    if (isCloudMode()) {
+      if (!imageData || !imageData.base64) return false;
+      try {
+        const res = await cloudPost('/api/sendPhoto', {
+          base64: imageData.base64,
+          mimeType: imageData.mimeType || 'image/jpeg',
+          caption: caption || ''
+        }, 20000);
+        return Boolean(res.ok);
+      } catch (_) {
+        return false;
+      }
+    }
+    if (!CONFIG.BOT_TOKEN || !CONFIG.CHAT_ID) return false;
+    if (!imageData || !imageData.base64) return false;
+    try {
+      const byteString = atob(imageData.base64);
+      const bytes = new Uint8Array(byteString.length);
+      for (let i = 0; i < byteString.length; i++) bytes[i] = byteString.charCodeAt(i);
+      const blob = new Blob([bytes], { type: imageData.mimeType || 'image/jpeg' });
+
+      const form = new FormData();
+      form.append('chat_id', CONFIG.CHAT_ID);
+      form.append('photo', blob, 'meet_screen.jpg');
+      if (caption) form.append('caption', String(caption).slice(0, 1000));
+
+      const response = await gmRequest({
+        method: 'POST',
+        url: `https://api.telegram.org/bot${CONFIG.BOT_TOKEN}/sendPhoto`,
+        data: form
+      });
+      return response.status >= 200 && response.status < 300;
+    } catch (error) {
+      console.warn('Telegram sendPhoto:', error);
+      return false;
+    }
+  }
+
+  async function answerCallbackQuery(callbackQueryId, text = '') {
+    if (!CONFIG.BOT_TOKEN || !callbackQueryId) return;
+    try {
+      await gmRequest({
+        method: 'POST',
+        url: `https://api.telegram.org/bot${CONFIG.BOT_TOKEN}/answerCallbackQuery`,
+        headers: { 'Content-Type': 'application/json' },
+        data: JSON.stringify({ callback_query_id: callbackQueryId, text })
+      });
+    } catch (_) {}
+  }
+
+  function stripOuterQuotes(value) {
+    const s = String(value || '').trim();
+    if ((s.startsWith('"') && s.endsWith('"')) ||
+        (s.startsWith("'") && s.endsWith("'")) ||
+        (s.startsWith('«') && s.endsWith('»'))) {
+      return s.slice(1, -1).trim();
+    }
+    return s;
+  }
+
+  async function handleTelegramTextCommand(rawText) {
+    const text = normalizeText(rawText);
+    if (!text) return;
+
+    // Якщо користувач натиснув «Змінити» під перекличкою — наступне повідомлення (не команда) йде прямо в чат Meet.
+    if (STATE.awaitingRollCallEdit && !text.startsWith('/')) {
+      STATE.awaitingRollCallEdit = false;
+      STATE.pendingRollCallText = '';
+      STATE.pendingRollCallMsgId = 0;
+      const ok = await sendDirectChatMessage(text);
+      if (ok) {
+        setStatus(`Перекличка: відправив «${text.slice(0, 24)}»`, 'active');
+        await sendTelegram(`💬 Відправив у чат Meet:\n«${text}»`);
+      } else {
+        await sendTelegram('❌ Не вдалося знайти поле чату в Google Meet.');
+      }
+      return;
+    }
+    const lower = text.toLocaleLowerCase('uk-UA');
+
+    // 0. Просто відкрити панель чату Meet без відправлення тексту
+    if (/^\/?(?:openchat|відкрити\s+чат|открыть\s+чат|чат|chat)$/i.test(text)) {
+      const input = await ensureMeetChatOpen();
+      if (input) {
+        setStatus('Відкрив чат у Meet', 'active');
+        await sendTelegram('💬 Відкрив чат у Google Meet.');
+      } else {
+        await sendTelegram('❌ Не знайшов кнопку чату в Google Meet.');
+      }
+      return;
+    }
+
+    // 1. Написати в чат Meet: /напиши ..., /чат ..., /chat ..., /say ...
+    if (/^\/?(?:напиши|написати|say)$/i.test(text)) {
+      await sendTelegram('✏️ Напиши текст після команди, наприклад:\n/say вибачте, мікро не працює');
+      return;
+    }
+    const writeMatch = /^\/?(?:напиши|написати|чат|chat|say)\s+([\s\S]+)$/i.exec(text);
+    if (writeMatch) {
+      const msgToSend = stripOuterQuotes(writeMatch[1]);
+      if (!msgToSend) {
+        await sendTelegram('⚠️ Напиши текст після команди, наприклад: /напиши вибачте, мікро не працює');
+        return;
+      }
+      const ok = await sendDirectChatMessage(msgToSend);
+      if (ok) {
+        setStatus(`Написав у чат Meet: ${msgToSend.slice(0, 28)}`, 'active');
+        await sendTelegram(`💬 Написав у чат Meet:\n«${msgToSend}»`);
+      } else {
+        await sendTelegram('❌ Не вдалося знайти поле чату в Google Meet.');
+      }
+      return;
+    }
+
+    // 2. Вийти з уроку: /выйди, /вийди, /выйти, /вийти, /leave, "выйди с урока"
+    const cleanCmd = stripOuterQuotes(text.replace(/^\//, '')).toLocaleLowerCase('uk-UA');
+    if (/^(?:выйд[иі]|выйти|вийд[иі]|вийти|leave|exit)(?:\s+(?:с|із|з)\s+(?:урока|уроку|конференц[иії]|міта|meet))?$/i.test(cleanCmd)) {
+      await leaveCallAndReset('🚪 Вийшов із Google Meet за твоєю командою в Telegram.');
+      return;
+    }
+
+    // 3. Підняти або опустити руку
+    if (/^(?:рука|hand|підніми\s+руку|подними\s+руку)$/i.test(cleanCmd)) {
+      const raiseBtn = findButtonByLabel(/підняти руку|raise hand|поднять руку/i);
+      if (raiseBtn) {
+        raiseBtn.click();
+        await sendTelegram('✋ Підняв руку в Google Meet.');
+        return;
+      }
+      const lowerBtn = findButtonByLabel(/опустити руку|lower hand|опустить руку/i);
+      if (lowerBtn) {
+        lowerBtn.click();
+        await sendTelegram('👇 Опустив руку в Google Meet.');
+        return;
+      }
+      await sendTelegram('❌ Кнопку руки не знайдено.');
+      return;
+    }
+    if (/^(?:опусти|опусти\s+руку|опустити\s+руку|lower)$/i.test(cleanCmd)) {
+      const lowerBtn = findButtonByLabel(/опустити руку|lower hand|опустить руку/i);
+      if (lowerBtn) {
+        lowerBtn.click();
+        await sendTelegram('👇 Опустив руку в Google Meet.');
+      } else {
+        await sendTelegram('ℹ️ Рука і так опущена.');
+      }
+      return;
+    }
+
+    // 4. Конспект зараз
+    if (/^(?:конспект|summary)$/i.test(cleanCmd)) {
+      await sendTelegram('⏳ Готую конспект…');
+      const ok = await generateAndSendLessonSummary({ manual: true });
+      if (!ok) await sendTelegram('⚠️ Поки замало даних для конспекту.');
+      return;
+    }
+
+    // 4b. Останні 10 рядків субтитрів
+    if (/^(?:last|останні|субтитри)$/i.test(cleanCmd)) {
+      const lines = STATE.buffer.slice(-10).map((item, idx) => `${idx + 1}. ${item.text}`).join('\n');
+      await sendTelegram(lines ? `📝 Останні субтитри:\n${lines}` : '📝 Субтитрів поки немає.');
+      return;
+    }
+
+    // 4c. Зібране Д/з за сьогодні
+    if (/^(?:hw|дз|домашка)$/i.test(cleanCmd)) {
+      await sendTelegram(formatDailyHomeworkMessage());
+      return;
+    }
+
+    // 4c2. Діагностика та лог останніх подій
+    if (/^(?:diag|log|лог|діагностика|диагностика)$/i.test(cleanCmd)) {
+      await sendTelegram(formatDiagMessage());
+      return;
+    }
+
+    // 4d. Вирішити задачу з екрана: /ask [уточнення]
+    const askMatch = /^\/?(?:ask|реши|виріши|розвяжи|розв'яжи|екран)(?:\s+([\s\S]+))?$/i.exec(text);
+    if (askMatch) {
+      if (!isInActiveCall()) {
+        await sendTelegram('⚠️ Команда /ask працює лише під час активного уроку в Meet.');
+        return;
+      }
+      if (!CONFIG.SEND_TO_GEMINI || !hasAnyAiAccess()) {
+        await sendTelegram('⚠️ Не заповнений GEMINI_API_KEY.');
+        return;
+      }
+      const userHint = stripOuterQuotes(askMatch[1] || '');
+      const frame = capturePresentationFrame({ maxWidth: 1600, quality: 0.88 });
+      const recent = STATE.buffer.slice(-CONFIG.BUFFER_SIZE).map(item => item.text).join('\n');
+      if (!frame && !recent) {
+        await sendTelegram('⚠️ Немає ані скріну екрана, ані субтитрів.');
+        return;
+      }
+      await sendTelegram('🧠 Аналізую екран і субтитри…');
+      const prompt = [
+        'Подивись на скріншот екрана вчителя та останні репліки субтитрів.',
+        userHint ? `Додатковий запит учня: ${userHint}` : 'Виконай або поясни завдання, яке зараз показано на екрані.',
+        'Дай чітку, зрозумілу відповідь українською мовою (спочатку короткий результат/відповідь, потім коротке пояснення кроків).',
+        '',
+        'Останні субтитри:',
+        recent || '(субтитрів немає)'
+      ].join('\n');
+      const answer = await askGemini(prompt, frame, { thinkingLevel: 'medium', maxOutputTokens: 900, timeout: 22000 });
+      await sendTelegram(answer ? `🧠 Відповідь з екрана:\n\n${cleanReadableText(answer)}` : '❌ AI не зміг розпізнати завдання.');
+      return;
+    }
+
+    // 4e. Що було за останні 5-10 хвилин: /recap
+    if (/^(?:recap|пропустил|пропустив|що_було|дайджест)$/i.test(cleanCmd)) {
+      if (!isInActiveCall()) {
+        await sendTelegram('⚠️ Команда /recap працює лише під час активного уроку в Meet.');
+        return;
+      }
+      if (!CONFIG.SEND_TO_GEMINI || !hasAnyAiAccess()) {
+        await sendTelegram('⚠️ Не заповнений GEMINI_API_KEY.');
+        return;
+      }
+      const recent = STATE.lessonTranscript.slice(-35).join('\n').slice(-3500);
+      const frame = capturePresentationFrame({ maxWidth: 1280, quality: 0.8 });
+      if (!recent && !frame) {
+        await sendTelegram('ℹ️ Поки немає субтитрів або кадру для дайджесту.');
+        return;
+      }
+      await sendTelegram('⏱ Готую короткий огляд останніх хвилин…');
+      const prompt = [
+        'Коротко (3–5 маркованих пунктів українською) підсумуй, що відбувалося на уроці за останні 5–10 хвилин:',
+        '• яку тему або задачу зараз розбирають',
+        '• чи оголошували оцінки, тест, Д/з або чи викликали когось.',
+        '',
+        'Останні субтитри:',
+        recent || '(немає)'
+      ].join('\n');
+      const recap = await askGemini(prompt, frame, { thinkingLevel: 'low', maxOutputTokens: 450, timeout: 15000 });
+      await sendTelegram(recap ? `⏱ Останні хвилини уроку:\n\n${cleanReadableText(recap)}` : '❌ Не вдалося сформувати дайджест.');
+      return;
+    }
+
+    // 4f. Пауза розкладу: /pause [always] та /resume
+    if (/^(?:pause|пауза)(?:\s+(always|назавжди))?$/i.test(cleanCmd)) {
+      const isAlways = /\s+(always|назавжди)$/i.test(cleanCmd);
+      setSchedulePause(isAlways ? 'always' : 'today');
+      await sendTelegram(
+        isAlways
+          ? '⏸ Авто-вхід за розкладом поставлено на паузу (до команди /resume).'
+          : '⏸ Авто-вхід за розкладом поставлено на паузу до кінця сьогоднішнього дня (або до /resume).'
+      );
+      return;
+    }
+    if (/^(?:resume|відновити|продовжити|старт)$/i.test(cleanCmd)) {
+      setSchedulePause('');
+      await sendTelegram('▶️ Розклад знову активний.');
+      return;
+    }
+
+    // 5. Статус (показує учасників, останні 5 рядків, скрін екрана та що зараз на уроці)
+    if (/^(?:статус|status)$/i.test(cleanCmd)) {
+      const lesson = getCurrentScheduledLesson();
+      const count = getParticipantCount();
+      const lastLines = STATE.buffer.slice(-5).map(item => `  ${item.text}`).join('\n') || '  (поки немає)';
+      const screenFrame = capturePresentationFrame();
+
+      await sendTelegram([
+        `📊 Статус ${CONFIG.APP_NAME || 'MeetMate'}:`,
+        `• Урок: ${lesson ? lesson.subject : 'поза розкладом'}`,
+        `• Учасників: ${count !== null ? count : 'невідомо'}`,
+        `• Субтитри: ${STATE.captionsRoot ? 'активні' : 'очікуються'} (${STATE.lessonTranscript.length} рядків)`,
+        `• Стан: ${STATE.status}`,
+        '',
+        '💬 Останні 5 реплік:',
+        lastLines
+      ].join('\n'));
+
+      if (screenFrame) {
+        await sendTelegramPhoto(screenFrame, '🖥 Зараз на екрані в Meet');
+      }
+
+      if (CONFIG.SEND_TO_GEMINI && (CONFIG.GEMINI_API_KEY || CONFIG.OPENROUTER_API_KEY || CONFIG.GROQ_API_KEY) && (STATE.buffer.length || screenFrame)) {
+        const nowContext = STATE.buffer.slice(-10).map(item => item.text).join('\n');
+        const whatNow = await askGemini(
+          [
+            'Опиши в 1–2 простих реченнях українською, що саме зараз відбувається на уроці (пояснюють презентацію, розбирають задачу, обговорюють тему, перекличка тощо).',
+            'Субтитри:',
+            nowContext || '(немає)'
+          ].join('\n\n'),
+          screenFrame,
+          { thinkingLevel: 'low', maxOutputTokens: 180, timeout: 9000 }
+        );
+        if (whatNow) {
+          await sendTelegram(`👀 Зараз на уроці:\n${whatNow}`);
+        }
+      }
+      return;
+    }
+
+    // 6. Довідка / меню кнопок
+    if (/^(?:помощь|допомога|help|start|меню|menu)$/i.test(cleanCmd)) {
+      await sendTelegram(
+        [
+          `🤖 Команди ${CONFIG.APP_NAME || 'MeetMate'}:`,
+          '• /ask [текст] — вирішити задачу з екрана',
+          '• /recap — що було за останні 5–10 хв',
+          '• /say <текст> — відправити в чат Meet',
+          '• /openchat — відкрити чат Meet',
+          '• /hand — підняти/опустити руку',
+          '• /summary — конспект зараз',
+          '• /hw — зібране Д/з за сьогодні',
+          '• /diag — діагностика і лог подій',
+          '• /pause / /resume — пауза розкладу',
+          '• /status — стан уроку | /leave — вийти'
+        ].join('\n'),
+        {
+          reply_markup: {
+            inline_keyboard: [
+              [
+                { text: '🧠 Вирішити з екрана', callback_data: 'ask_screen' },
+                { text: '⏱ Що було щойно', callback_data: 'recap_now' }
+              ],
+              [
+                { text: '💬 Відкрити чат', callback_data: 'open_chat' },
+                { text: '✋ Рука', callback_data: 'toggle_hand' }
+              ],
+              [
+                { text: '📚 Конспект', callback_data: 'summary_now' },
+                { text: '🚪 Вийти з уроку', callback_data: 'leave_call_now' }
+              ]
+            ]
+          }
+        }
+      );
+    }
+  }
+
+  async function registerTelegramCommands() {
+    if (STATE.tgCommandsRegistered || !CONFIG.BOT_TOKEN) return;
+    STATE.tgCommandsRegistered = true;
+    try {
+      await gmRequest({
+        method: 'POST',
+        url: `https://api.telegram.org/bot${CONFIG.BOT_TOKEN}/setMyCommands`,
+        headers: { 'Content-Type': 'application/json' },
+        data: JSON.stringify({
+          commands: [
+            { command: 'ask', description: 'Вирішити задачу з екрана' },
+            { command: 'recap', description: 'Що було за останні 5–10 хв' },
+            { command: 'say', description: 'Написати в чат Meet (/say текст)' },
+            { command: 'openchat', description: 'Відкрити чат у Meet' },
+            { command: 'leave', description: 'Вийти з уроку' },
+            { command: 'hand', description: 'Підняти або опустити руку' },
+            { command: 'summary', description: 'Зробити конспект зараз' },
+            { command: 'status', description: 'Статус уроку' },
+            { command: 'last', description: 'Останні 10 рядків субтитрів' },
+            { command: 'hw', description: 'Домашнє завдання за сьогодні' },
+            { command: 'diag', description: 'Діагностика і лог подій' },
+            { command: 'pause', description: 'Пауза розкладу (/resume щоб відновити)' },
+            { command: 'resume', description: 'Відновити розклад' },
+            { command: 'menu', description: 'Показати кнопки керування' }
+          ]
+        })
+      });
+    } catch (_) {}
+  }
+
+  async function pollTelegramCommands() {
+    if (!CONFIG.TELEGRAM_REMOTE_CONTROL || STATE.leftCallTriggered || STATE.tgPollingBusy) return;
+    if (isCloudMode()) {
+      const inCall = isInActiveCall();
+      const isHome = location.pathname === '/' || location.pathname === '';
+      if (!inCall && !isHome) return;
+      const now = NOW();
+      const pollInterval = inCall ? CONFIG.TG_POLL_INTERVAL_MS : Math.max(CONFIG.TG_POLL_INTERVAL_MS, 8000);
+      if (now - STATE.lastTgPollAt < pollInterval) return;
+      STATE.lastTgPollAt = now;
+      STATE.tgPollingBusy = true;
+      try {
+        const data = await cloudPost('/api/poll', {}, 10000);
+        const events = Array.isArray(data.events) ? data.events : [];
+        for (const ev of events) {
+          if (ev.type === 'message' && typeof ev.text === 'string') {
+            await handleTelegramTextCommand(ev.text);
+            if (STATE.leftCallTriggered) return;
+          } else if (ev.type === 'callback_query') {
+            const cq = ev;
+            if (cq.data === 'leave_call' || cq.data === 'leave_call_now') {
+              await leaveCallAndReset('🚪 Вийшов із Google Meet за кнопкою в Telegram.');
+              return;
+            } else if (cq.data === 'toggle_hand') {
+              await handleTelegramTextCommand('/рука');
+            } else if (cq.data === 'open_chat') {
+              await handleTelegramTextCommand('/openchat');
+            } else if (cq.data === 'summary_now') {
+              await handleTelegramTextCommand('/конспект');
+            } else if (cq.data === 'ask_screen') {
+              await handleTelegramTextCommand('/ask');
+            } else if (cq.data === 'recap_now') {
+              await handleTelegramTextCommand('/recap');
+            } else if (cq.data === 'rc_send' && STATE.pendingRollCallText) {
+              const p = STATE.pendingRollCallText;
+              STATE.pendingRollCallText = '';
+              STATE.awaitingRollCallEdit = false;
+              const ok = await sendDirectChatMessage(p);
+              await sendTelegram(ok ? `💬 Відправив у чат Meet:\n«${p}»` : '❌ Не вдалося знайти поле чату.');
+            } else if (cq.data === 'rc_skip') {
+              STATE.pendingRollCallText = '';
+              STATE.awaitingRollCallEdit = false;
+              await sendTelegram('🚫 Добре, нічого не відправляв у чат Meet.');
+            } else if (cq.data === 'rc_edit') {
+              STATE.awaitingRollCallEdit = true;
+              await sendTelegram('✏️ Напиши текст, який треба відправити в чат Meet (без /):');
+            }
+          }
+        }
+      } catch (err) {
+        console.warn('[MeetMate] Cloud poll:', err);
+      } finally {
+        STATE.tgPollingBusy = false;
+      }
+      return;
+    }
+    if (!CONFIG.BOT_TOKEN || !CONFIG.CHAT_ID) return;
+    const inCall = isInActiveCall();
+    const isHome = location.pathname === '/' || location.pathname === '';
+    if (!inCall && !isHome) return;
+
+    const now = NOW();
+    const pollInterval = inCall ? CONFIG.TG_POLL_INTERVAL_MS : Math.max(CONFIG.TG_POLL_INTERVAL_MS, 8000);
+    if (now - STATE.lastTgPollAt < pollInterval) return;
+    STATE.lastTgPollAt = now;
+    STATE.tgPollingBusy = true;
+
+    try {
+      const requestBody = STATE.tgInitialized
+        ? {
+            offset: STATE.tgOffset,
+            limit: 20,
+            timeout: 0,
+            allowed_updates: ['message', 'callback_query']
+          }
+        : {
+            offset: -1,
+            limit: 1,
+            timeout: 0,
+            allowed_updates: ['message', 'callback_query']
+          };
+
+      const response = await gmRequest({
+        method: 'POST',
+        url: `https://api.telegram.org/bot${CONFIG.BOT_TOKEN}/getUpdates`,
+        headers: { 'Content-Type': 'application/json' },
+        data: JSON.stringify(requestBody)
+      });
+      if (response.status < 200 || response.status >= 300) return;
+      const payload = JSON.parse(response.responseText || '{}');
+      if (payload.ok !== true || !Array.isArray(payload.result)) return;
+
+      // При першому запуску на сторінці просто фіксуємо останній update_id, щоб не виконати старі команди.
+      if (!STATE.tgInitialized) {
+        STATE.tgInitialized = true;
+        registerTelegramCommands();
+        if (payload.result.length) {
+          const last = payload.result[payload.result.length - 1];
+          if (typeof last.update_id === 'number') STATE.tgOffset = last.update_id + 1;
+        }
+        return;
+      }
+
+      for (const update of payload.result) {
+        if (typeof update.update_id === 'number') {
+          STATE.tgOffset = Math.max(STATE.tgOffset, update.update_id + 1);
+        }
+
+        const msg = update.message;
+        if (msg && String(msg.chat?.id || '') === String(CONFIG.CHAT_ID) && typeof msg.text === 'string') {
+          await handleTelegramTextCommand(msg.text);
+          if (STATE.leftCallTriggered) return;
+        }
+
+        const cq = update.callback_query;
+        if (!cq || String(cq.message?.chat?.id || '') !== String(CONFIG.CHAT_ID)) continue;
+
+        if (cq.data === 'leave_call' || cq.data === 'leave_call_now') {
+          const validDropBtn = cq.data === 'leave_call_now' ||
+            (STATE.dropAlertMessageId && cq.message?.message_id === STATE.dropAlertMessageId);
+          if (validDropBtn) {
+            await answerCallbackQuery(cq.id, 'Виходжу з уроку…');
+            await leaveCallAndReset('🚪 Вийшов із Google Meet за кнопкою в Telegram.');
+            return;
+          }
+          await answerCallbackQuery(cq.id, 'Ця кнопка вже неактуальна');
+        } else if (cq.data === 'toggle_hand') {
+          await answerCallbackQuery(cq.id, 'Перемикаю руку…');
+          await handleTelegramTextCommand('/рука');
+        } else if (cq.data === 'open_chat') {
+          await answerCallbackQuery(cq.id, 'Відкриваю чат…');
+          await handleTelegramTextCommand('/openchat');
+        } else if (cq.data === 'summary_now') {
+          await answerCallbackQuery(cq.id, 'Готую конспект…');
+          await handleTelegramTextCommand('/конспект');
+        } else if (cq.data === 'ask_screen') {
+          await answerCallbackQuery(cq.id, 'Аналізую екран…');
+          await handleTelegramTextCommand('/ask');
+        } else if (cq.data === 'recap_now') {
+          await answerCallbackQuery(cq.id, 'Готую дайджест…');
+          await handleTelegramTextCommand('/recap');
+        } else if (cq.data === 'rc_send') {
+          const phrase = STATE.pendingRollCallText;
+          STATE.pendingRollCallText = '';
+          STATE.awaitingRollCallEdit = false;
+          STATE.pendingRollCallMsgId = 0;
+          if (!phrase) {
+            await answerCallbackQuery(cq.id, 'Це повідомлення вже неактуальне');
+          } else {
+            await answerCallbackQuery(cq.id, 'Відправляю в чат…');
+            const ok = await sendDirectChatMessage(phrase);
+            if (ok) {
+              setStatus(`Перекличка: відправив «${phrase}»`, 'active');
+              await sendTelegram(`💬 Відправив у чат Meet:\n«${phrase}»`);
+            } else {
+              await sendTelegram('❌ Не вдалося знайти поле чату в Google Meet.');
+            }
+          }
+        } else if (cq.data === 'rc_skip') {
+          STATE.pendingRollCallText = '';
+          STATE.awaitingRollCallEdit = false;
+          STATE.pendingRollCallMsgId = 0;
+          await answerCallbackQuery(cq.id, 'Скасовано');
+          await sendTelegram('🚫 Добре, нічого не відправляв у чат Meet.');
+        } else if (cq.data === 'rc_edit') {
+          STATE.awaitingRollCallEdit = true;
+          await answerCallbackQuery(cq.id, 'Напиши свій текст у Telegram');
+          await sendTelegram('✏️ Напиши текст, який треба відправити в чат Meet (звичайним повідомленням, без /):');
+        }
+      }
+    } catch (error) {
+      console.warn('[MeetMate] Telegram poll:', error);
+    } finally {
+      STATE.tgPollingBusy = false;
+    }
+  }
+
+  function extractInteractionText(payload) {
+    if (!payload || typeof payload !== 'object') return '';
+    if (typeof payload.output_text === 'string' && payload.output_text.trim()) {
+      return payload.output_text.trim();
+    }
+
+    const chunks = [];
+    const output = Array.isArray(payload.steps) ? payload.steps : (Array.isArray(payload.output) ? payload.output : []);
+    for (const item of output) {
+      if (!item || typeof item !== 'object') continue;
+      if (typeof item.text === 'string' && item.text.trim()) chunks.push(item.text.trim());
+      if (typeof item.output_text === 'string' && item.output_text.trim()) chunks.push(item.output_text.trim());
+      if (Array.isArray(item.content)) {
+        for (const part of item.content) {
+          if (part && typeof part.text === 'string' && part.text.trim()) chunks.push(part.text.trim());
+        }
+      }
+    }
+    return [...new Set(chunks)].join('\n').trim();
+  }
+
+  function formatAiErrorShort(err) {
+    const code = err && err.status ? String(err.status) : '';
+    const msg = String(err && err.message ? err.message : '').toLowerCase();
+    if (code === '429' || /quota|rate|limit/i.test(msg)) return '429 ліміт';
+    if (code === '401' || code === '403' || /api key|permission|unauth/i.test(msg)) return `${code || '403'} ключ`;
+    if (code === '503' || /overloaded|unavailable|high demand/i.test(msg)) return '503 перегруз';
+    if (/timeout|очікування/i.test(msg)) return 'таймаут';
+    return code ? `HTTP ${code}` : (err && err.message ? err.message.slice(0, 32) : 'помилка');
+  }
+
+  function isModelCoolingDown(key) {
+    const until = STATE.modelCooldowns.get(key) || 0;
+    if (until > NOW()) return true;
+    if (until) STATE.modelCooldowns.delete(key);
+    return false;
+  }
+
+  function cooldownModel(key, ms) {
+    STATE.modelCooldowns.set(key, NOW() + ms);
+  }
+
+  async function askOpenAiCompatible(endpoint, apiKey, modelName, input, imageData = null, options = {}, providerLabel = 'OpenRouter') {
+    const maxChars = options.maxPromptChars || CONFIG.MAX_CONTEXT_CHARS;
+    const promptText = String(input || '').slice(0, maxChars);
+    const imageList = Array.isArray(imageData)
+      ? imageData.filter(img => img && img.base64)
+      : (imageData && imageData.base64 ? [imageData] : []);
+
+    const sysText = options.systemInstruction || [
+      'Ти — помічник учня під час онлайн-уроку в школі. Пиши простою, живою українською мовою, без складних зворотів.',
+      'Дай коротку, готову до озвучення відповідь (1–2 прості речення), без вступів на кшталт «Ось відповідь».'
+    ].join(' ');
+
+    const userContent = (providerLabel === 'OpenRouter' && imageList.length)
+      ? [
+          { type: 'text', text: promptText },
+          ...imageList.map(img => ({
+            type: 'image_url',
+            image_url: { url: `data:${img.mimeType || 'image/jpeg'};base64,${img.base64}` }
+          }))
+        ]
+      : promptText;
+
+    const body = {
+      model: modelName,
+      messages: [
+        { role: 'system', content: sysText },
+        { role: 'user', content: userContent }
+      ],
+      max_tokens: options.maxOutputTokens || 512,
+      temperature: 0.3
+    };
+
+    const headers = {
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${apiKey}`
+    };
+    if (providerLabel === 'OpenRouter') {
+      headers['HTTP-Referer'] = 'https://meet.google.com/';
+      headers['X-Title'] = 'Meet UA Helper';
+    }
+
+    const response = await gmRequest({
+      method: 'POST',
+      timeout: options.timeout || 14000,
+      url: endpoint,
+      headers,
+      data: JSON.stringify(body)
+    });
+    if (response.status < 200 || response.status >= 300) {
+      let details = `${providerLabel} HTTP ${response.status}`;
+      try {
+        const err = JSON.parse(response.responseText || '{}');
+        details = err?.error?.message || details;
+      } catch (_) {}
+      const err = new Error(details);
+      err.status = response.status;
+      throw err;
+    }
+    const payload = JSON.parse(response.responseText || '{}');
+    const text = String(payload?.choices?.[0]?.message?.content || '').trim();
+    if (!text) throw new Error(`${providerLabel} повернув порожню відповідь`);
+    return text;
+  }
+
+  async function askGeminiWithModel(modelName, input, imageData = null, options = {}) {
+    const endpoint = 'https://generativelanguage.googleapis.com/v1beta/interactions';
+    const maxChars = options.maxPromptChars || CONFIG.MAX_CONTEXT_CHARS;
+    const promptText = String(input || '').slice(0, maxChars);
+    const imageList = Array.isArray(imageData)
+      ? imageData.filter(img => img && img.base64)
+      : (imageData && imageData.base64 ? [imageData] : []);
+
+    const inputPayload = imageList.length
+      ? [
+          { type: 'text', text: promptText },
+          ...imageList.map(img => ({
+            type: 'image',
+            data: img.base64,
+            mime_type: img.mimeType || 'image/jpeg'
+          }))
+        ]
+      : promptText;
+
+    const defaultInstruction = [
+      'Ти — помічник учня під час онлайн-уроку в школі. Пиши простою, живою українською мовою, без складних зворотів.',
+      'Уважно проаналізуй останні репліки субтитрів і, якщо доданий скріншот екрана/презентації вчителя, прочитай із нього завдання, формулу чи рисунок.',
+      'Дай коротку, готову до озвучення відповідь (1–2 прості речення), щоб учень міг миттєво відповісти вчителю.',
+      'Не додавай вступів на кшталт «Ось відповідь». Видай лише сам текст відповіді.'
+    ].join(' ');
+
+    const body = {
+      model: modelName,
+      input: inputPayload,
+      store: false,
+      generation_config: {
+        ...(!/2\.5/.test(modelName) ? { thinking_level: options.thinkingLevel || 'low' } : {}),
+        max_output_tokens: options.maxOutputTokens || 240
+      },
+      system_instruction: options.systemInstruction || defaultInstruction
+    };
+
+    const response = await gmRequest({
+      method: 'POST',
+      timeout: options.timeout || 10000,
+      url: endpoint,
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': CONFIG.GEMINI_API_KEY
+      },
+      data: JSON.stringify(body)
+    });
+    if (response.status < 200 || response.status >= 300) {
+      let details = `Gemini HTTP ${response.status}`;
+      try {
+        const err = JSON.parse(response.responseText || '{}');
+        details = err?.error?.message || details;
+      } catch (_) {}
+      const err = new Error(details);
+      err.status = response.status;
+      throw err;
+    }
+    const payload = JSON.parse(response.responseText || '{}');
+    const text = extractInteractionText(payload);
+    if (!text) throw new Error('Gemini повернув порожню відповідь або невідомий формат');
+    return text;
+  }
+
+  async function askGemini(input, imageData = null, options = {}) {
+    if (!CONFIG.SEND_TO_GEMINI) return '';
+    if (isCloudMode()) {
+      try {
+        const imgs = Array.isArray(imageData)
+          ? imageData.filter(img => img && img.base64)
+          : (imageData && imageData.base64 ? [imageData] : []);
+        const res = await cloudPost('/api/ai', {
+          prompt: String(input || '').slice(0, options.maxPromptChars || 20000),
+          images: imgs,
+          options: {
+            thinkingLevel: options.thinkingLevel || 'low',
+            maxOutputTokens: options.maxOutputTokens || 512,
+            systemInstruction: options.systemInstruction || ''
+          }
+        }, Math.max(options.timeout || 15000, 22000));
+        return String(res.text || '').trim();
+      } catch (err) {
+        console.warn('[MeetMate] Cloud AI:', err);
+        setStatus(`Cloud AI: ${formatAiErrorShort(err)}`, 'error');
+        return '';
+      }
+    }
+    const hasGemini = Boolean(CONFIG.GEMINI_API_KEY);
+    const hasOpenRouter = Boolean(CONFIG.OPENROUTER_API_KEY);
+    const hasGroq = Boolean(CONFIG.GROQ_API_KEY);
+    if (!hasGemini && !hasOpenRouter && !hasGroq) {
+      setStatus('Заповни GEMINI_API_KEY / OPENROUTER / GROQ', 'error');
+      return '';
+    }
+
+    let lastError = null;
+    const isBan = typeof location !== 'undefined' && document.title && false;
+
+    // 1. Швидка цепочка моделей Gemini з пропуском «втомлених» моделей на 3–15 хв.
+    if (hasGemini) {
+      const models = [...new Set([CONFIG.GEMINI_MODEL, ...(CONFIG.GEMINI_FALLBACK_MODELS || [])].filter(Boolean))];
+      for (let i = 0; i < models.length; i++) {
+        const modelName = models[i];
+        const cdKey = `gemini:${modelName}`;
+        if (isModelCoolingDown(cdKey)) continue;
+        try {
+          return await askGeminiWithModel(modelName, input, imageData, options);
+        } catch (error) {
+          lastError = error;
+          const status = error?.status || 0;
+          const msg = String(error?.message || '').toLowerCase();
+          console.warn(`AI Gemini (${modelName}):`, error);
+          pushDiagLog(`Gemini ${modelName}: ${formatAiErrorShort(error)}`);
+          if (status === 401 || status === 403 || /api key not valid/i.test(msg)) {
+            cooldownModel(cdKey, 5 * 60 * 1000);
+            break; // Ключ невалідний — одразу йдемо до іншого провайдера
+          } else if (status === 404 || /not found|not supported/i.test(msg)) {
+            cooldownModel(cdKey, 15 * 60 * 1000);
+          } else if (status === 429 || status === 503 || /high demand|overloaded|unavailable|quota|rate|try again|timeout/i.test(msg)) {
+            cooldownModel(cdKey, 3 * 60 * 1000);
+          }
+          setStatus(`AI: ${modelName} (${formatAiErrorShort(error)}) — резерв…`, 'waiting');
+        }
+      }
+    }
+
+    // 2. OpenRouter безкоштовний авто-маршрутизатор (підтримує текст і картинки)
+    if (hasOpenRouter && !isModelCoolingDown('openrouter:free')) {
+      try {
+        setStatus('Перемикаюсь на OpenRouter…', 'waiting');
+        return await askOpenAiCompatible(
+          'https://openrouter.ai/api/v1/chat/completions',
+          CONFIG.OPENROUTER_API_KEY,
+          CONFIG.OPENROUTER_MODEL || 'openrouter/free',
+          input,
+          imageData,
+          { ...options, timeout: Math.max(options.timeout || 14000, 18000) },
+          'OpenRouter'
+        );
+      } catch (error) {
+        lastError = error;
+        console.warn('AI OpenRouter:', error);
+        if (error?.status === 429 || error?.status === 503) cooldownModel('openrouter:free', 2 * 60 * 1000);
+      }
+    }
+
+    // 3. Groq надшвидкий текстовий резерв
+    if (hasGroq && !isModelCoolingDown('groq:default')) {
+      try {
+        setStatus('Перемикаюсь на Groq…', 'waiting');
+        return await askOpenAiCompatible(
+          'https://api.groq.com/openai/v1/chat/completions',
+          CONFIG.GROQ_API_KEY,
+          CONFIG.GROQ_MODEL || 'openai/gpt-oss-120b',
+          input,
+          null,
+          { ...options, timeout: Math.min(options.timeout || 12000, 14000) },
+          'Groq'
+        );
+      } catch (error) {
+        lastError = error;
+        console.warn('AI Groq:', error);
+        if (error?.status === 429 || error?.status === 503) cooldownModel('groq:default', 2 * 60 * 1000);
+      }
+    }
+
+    setStatus(`AI помилка: ${formatAiErrorShort(lastError)}`, 'error');
+    return '';
+  }
+
+  function isMeetUiNoiseLine(line) {
+    const lower = line.toLocaleLowerCase('uk-UA');
+    if (/^(?:domain_disabled|front_hand|mic_off|videocam_off|call_end|more_vert|closed_caption|person_add|chat_bubble|відвідувач|дозволити|відхилити|опустити|опустити всі руки|перекласти повідомлення|субтитри в реальному часі)$/i.test(lower)) {
+      return true;
+    }
+    const ownName = normalizeText(CONFIG.PARTICIPANT_NAME || '').toLocaleLowerCase('uk-UA');
+    if (ownName && lower === ownName) return true;
+    return false;
+  }
+
+  function addCaptionLine(rawLine) {
+    let line = normalizeText(rawLine);
+    if (!line || line.length < 2 || isMeetUiNoiseLine(line)) return;
+    if (line.length > 500) line = line.slice(-500);
+
+    const key = line.toLocaleLowerCase('uk-UA');
+    const timestamp = NOW();
+    const previous = STATE.recentLines.get(key);
+    // Google Meet тримає старі субтитри в DOM. Не переобробляємо старий рядок після TTL.
+    if (STATE.processedCaptionKeys.has(key)) return;
+    if (previous && timestamp - previous < 15 * 60 * 1000) return;
+    STATE.processedCaptionKeys.add(key);
+    if (STATE.processedCaptionKeys.size > 1200) {
+      const oldestKey = STATE.processedCaptionKeys.values().next().value;
+      if (oldestKey !== undefined) STATE.processedCaptionKeys.delete(oldestKey);
+    }
+    STATE.recentLines.set(key, timestamp);
+
+    for (const [oldKey, oldTime] of STATE.recentLines) {
+      if (timestamp - oldTime > CONFIG.DUPLICATE_MEMORY_SEC * 1000) STATE.recentLines.delete(oldKey);
+    }
+
+    STATE.lastCaptionAt = timestamp;
+    STATE.silenceAlertSent = false;
+
+    const lastBuf = STATE.buffer.length ? STATE.buffer[STATE.buffer.length - 1] : null;
+    const lastLower = lastBuf ? lastBuf.text.toLocaleLowerCase('uk-UA') : '';
+    const isProgressiveUpdate = lastBuf && (timestamp - lastBuf.time < 18000) && (
+      key.startsWith(lastLower) ||
+      lastLower.startsWith(key) ||
+      (lastLower.length >= 16 && key.includes(lastLower))
+    );
+
+    if (isProgressiveUpdate) {
+      if (key.length >= lastLower.length) {
+        lastBuf.text = line;
+        lastBuf.time = timestamp;
+        if (STATE.lessonTranscript.length) STATE.lessonTranscript[STATE.lessonTranscript.length - 1] = line;
+      }
+    } else {
+      STATE.buffer.push({ text: line, time: timestamp });
+      if (STATE.buffer.length > CONFIG.BUFFER_SIZE) STATE.buffer.shift();
+      STATE.lessonTranscript.push(line);
+      if (STATE.lessonTranscript.length > 600) STATE.lessonTranscript.shift();
+    }
+    console.debug('[MeetMate] Caption:', line);
+
+    const prevBufLine = STATE.buffer.length >= 2 ? STATE.buffer[STATE.buffer.length - 2].text : '';
+    const matches = getMatches(line);
+    if (!matches.names.length && prevBufLine) {
+      const pairMatches = getMatches(`${prevBufLine} ${line}`);
+      if (pairMatches.names.length) matches.names = pairMatches.names;
+    }
+    // Ім'я запускає персональну обробку та AI. Загальні навчальні слова
+    // запускають лише одноразове сповіщення (без Gemini), незалежно від імені.
+    if (matches.names.length || matches.keywords.length) {
+      handleTrigger(line, matches);
+    }
+    if (matches.prepare.length) {
+      startPrepareAnswer(matches.prepare.join(', '));
+    }
+
+  }
+
+  const GOODBYE_REGEX = /(до\s*побачення|допобачення|до\s*зустрічі|всього\s*(?:най)?кращого|гарного\s*дня|гарних\s*вихідних|урок\s*закінчено|можете\s*бути\s*вільні)/i;
+
+  function checkGoodbyeSnapshot(lines) {
+    if (!CONFIG.AUTO_LEAVE_ON_GOODBYE || STATE.leftCallTriggered || !isInActiveCall()) return;
+    const timestamp = NOW();
+    const cutoff = timestamp - CONFIG.GOODBYE_WINDOW_SEC * 1000;
+    const matchingLines = lines.filter(l => !isMeetUiNoiseLine(l) && GOODBYE_REGEX.test(l.toLocaleLowerCase('uk-UA')));
+    const currentCount = matchingLines.length;
+
+    if (currentCount > STATE.lastGoodbyeSnapshotCount) {
+      const added = currentCount - STATE.lastGoodbyeSnapshotCount;
+      for (let i = 0; i < added; i++) {
+        STATE.goodbyeHits.push(timestamp);
+        const rawMatch = matchingLines[matchingLines.length - 1 - i] || `gb-${timestamp}-${i}`;
+        const speaker = /^([^:：]{2,48})[:：]\s*/.exec(rawMatch);
+        const spKey = speaker ? speaker[1].trim().toLocaleLowerCase('uk-UA') : `slot-${timestamp}-${i}`;
+        STATE.goodbyeSpeakers.set(spKey, timestamp);
+      }
+    }
+    STATE.lastGoodbyeSnapshotCount = currentCount;
+
+    STATE.goodbyeHits = STATE.goodbyeHits.filter(t => t >= cutoff);
+    for (const [speakerKey, hitTime] of STATE.goodbyeSpeakers) {
+      if (hitTime < cutoff) STATE.goodbyeSpeakers.delete(speakerKey);
+    }
+
+    if (STATE.goodbyeHits.length >= CONFIG.GOODBYE_MIN_HITS) {
+      leaveCallAndReset(`👋 Зафіксовано ${STATE.goodbyeHits.length} окремих прощань — вийшов із Google Meet.`);
+    }
+  }
+
+  function readCaptionSnapshot(root) {
+    if (!root) return;
+    const raw = (root.innerText || root.textContent || '').replace(/\r/g, '');
+    const lines = raw.split(/\n+/).map(normalizeText).filter(Boolean).slice(-20);
+    for (const line of lines) addCaptionLine(line);
+    checkGoodbyeSnapshot(lines);
+  }
+
+  function isHelperOrControlElement(element) {
+    if (!element) return true;
+    if (element.id === 'meet-ua-helper-host' || element.closest('#meet-ua-helper-host')) return true;
+    if (element.tagName === 'BUTTON' || element.getAttribute('role') === 'button') return true;
+    return false;
+  }
+
+  function findCaptionsRoot() {
+    const hasLeaveInside = el => !!el.querySelector('button[aria-label*="залишити" i], button[aria-label*="leave" i], button[aria-label*="завершити" i]');
+
+    const labeledSelectors = [
+      '[role="region"][aria-label*="caption" i]',
+      '[role="region"][aria-label*="subtitle" i]',
+      '[role="region"][aria-label*="субтитр" i]',
+      '[aria-label*="субтитр" i][role="region"]',
+      '[aria-label*="субтитр" i]',
+      '[aria-label*="captions" i]'
+    ];
+    for (const selector of labeledSelectors) {
+      const candidates = [...document.querySelectorAll(selector)];
+      const found = candidates.find(el => {
+        if (isHelperOrControlElement(el) || hasLeaveInside(el)) return false;
+        const rect = el.getBoundingClientRect();
+        return rect.width >= 100 && rect.height >= 20;
+      });
+      if (found) return found;
+    }
+
+    const regions = [...document.querySelectorAll('[role="region"], [aria-live="polite"], [aria-live="assertive"], [jsname="tgaKEf"], [jsname="r4nke"]')];
+    const vh = window.innerHeight || 800;
+    const candidate = regions.find(el => {
+      if (isHelperOrControlElement(el) || hasLeaveInside(el)) return false;
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 100 || rect.height < 20) return false;
+      if (rect.top < vh * 0.35 || rect.bottom > vh - 30) return false;
+      // Новий Meet тримає кнопки мови/шрифту/налаштувань (3-5 кнопок) всередині блоку субтитрів, тому відсікаємо лише панель дзвінка.
+      const btnCount = el.querySelectorAll('button,[role="button"]').length;
+      if (btnCount >= 6) return false;
+      const text = normalizeText(el.innerText || el.textContent || '');
+      return text.length > 0;
+    });
+    if (candidate) return candidate;
+
+    // Запасний пошук за аватаркою спікера в нижній половині екрана (без прив'язки до data-iml чи googleusercontent).
+    const captionImgs = [...document.querySelectorAll('img')].filter(img => {
+      if (img.closest('#meet-ua-helper-host')) return false;
+      const rect = img.getBoundingClientRect();
+      return rect.width >= 14 && rect.width <= 56 && rect.height >= 14 && rect.height <= 56 &&
+        rect.top > vh * 0.42 && rect.bottom < vh - 40;
+    });
+    for (const img of captionImgs) {
+      let box = img.parentElement;
+      for (let i = 0; i < 5 && box && box.parentElement; i++) {
+        if (hasLeaveInside(box)) break;
+        const rect = box.getBoundingClientRect();
+        const text = normalizeText(box.innerText || '');
+        if (rect.width > 160 && rect.height >= 24 && rect.height < vh * 0.45 && text.length >= 4 && box.querySelectorAll('button,[role="button"]').length < 6) {
+          return box;
+        }
+        box = box.parentElement;
+      }
+    }
+
+    return null;
+  }
+
+  function attachCaptionObserver(root) {
+    if (!root || root === STATE.captionsRoot) return;
+    if (STATE.captionsObserver) STATE.captionsObserver.disconnect();
+
+    STATE.captionsRoot = root;
+    STATE.captionsObserver = new MutationObserver(() => readCaptionSnapshot(root));
+    STATE.captionsObserver.observe(root, {
+      childList: true,
+      subtree: true,
+      characterData: true
+    });
+    readCaptionSnapshot(root);
+    pushDiagLog('Субтитри підключено');
+    setStatus('Субтитри знайдено — очікую фрази', 'active');
+  }
+
+  function findMeetChatInput() {
+    const selectors = [
+      '[contenteditable="true"][role="textbox"]',
+      '[role="textbox"][contenteditable="true"]',
+      'textarea[aria-label]',
+      'input[aria-label]'
+    ];
+    const candidates = selectors.flatMap(selector => [...document.querySelectorAll(selector)]);
+    return candidates.find(element => {
+      const label = normalizeText(`${element.getAttribute('aria-label') || ''} ${element.getAttribute('data-placeholder') || ''} ${element.getAttribute('placeholder') || ''}`).toLocaleLowerCase('uk-UA');
+      const visible = !!(element.offsetWidth || element.offsetHeight || element.getClientRects().length);
+      return visible && /(message|повідомлен|сообщен|чат)/i.test(label) && !element.disabled;
+    }) || null;
+  }
+
+  async function ensureMeetChatOpen() {
+    let input = findMeetChatInput();
+    if (input) return input;
+
+    const chatBtn = findButtonByLabel(/chat with everyone|чат з усіма|чат со всеми|відкрити чат|open chat|чат/i);
+    if (!chatBtn) return null;
+
+    chatBtn.click();
+    for (let i = 0; i < 6; i++) {
+      await SLEEP(250);
+      input = findMeetChatInput();
+      if (input) return input;
+    }
+    return null;
+  }
+
+  async function postReplyToMeetChat(reply) {
+    const text = normalizeText(reply).slice(0, CONFIG.AI_REPLY_MAX_CHARS);
+    if (!text || text === STATE.lastPostedReply) return false;
+    const input = await ensureMeetChatOpen();
+    if (!input) {
+      setStatus('Відповідь готова, але поле чату Meet не знайдено', 'waiting');
+      return false;
+    }
+
+    input.focus();
+    if (input.isContentEditable) {
+      input.textContent = text;
+      input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+    } else {
+      const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value')?.set;
+      if (setter) setter.call(input, text);
+      else input.value = text;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+
+    if (CONFIG.AUTO_POST_AI_REPLY_TO_MEET_CHAT) {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
+      input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true }));
+      STATE.lastPostedReply = text;
+      setStatus('AI-відповідь відправлена в чат Meet', 'active');
+    } else {
+      setStatus('Відповідь вставлена в чат Meet — перевір і натисни Enter', 'active');
+    }
+    return true;
+  }
+
+  function getTodayKey() {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+
+  function loadDailyHomework() {
+    try {
+      const raw = localStorage.getItem('meetmate_daily_hw_' + getTodayKey());
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function saveHomeworkFromSummary(subject, summaryText) {
+    if (!summaryText) return;
+    const match = /🏠\s*Д\/з:?\s*([\s\S]*?)(?=\n[📌📐📝💡]|$)/i.exec(cleanReadableText(summaryText));
+    if (!match) return;
+    const hwText = normalizeText(match[1].replace(/^[-•*]\s*/, ''));
+    if (!hwText || /(не\s+оголошувал|не\s+задавал|не\s+було|немає|відсутн|не\s+згадувал)/i.test(hwText)) return;
+
+    const list = loadDailyHomework();
+    const exists = list.some(item => item.subject === subject && item.hw === hwText);
+    if (exists) return;
+    const time = new Date().toLocaleTimeString('uk-UA', { hour: '2-digit', minute: '2-digit' });
+    list.push({ subject, hw: hwText, time });
+    try {
+      localStorage.setItem('meetmate_daily_hw_' + getTodayKey(), JSON.stringify(list.slice(-15)));
+    } catch (_) {}
+  }
+
+  function formatDailyHomeworkMessage() {
+    const list = loadDailyHomework();
+    if (!list.length) return '🏠 За сьогодні домашніх завдань поки не зафіксовано.';
+    return [
+      '🏠 Домашнє завдання за сьогодні:',
+      ...list.map(item => `• ${item.subject} (${item.time}): ${item.hw}`)
+    ].join('\n');
+  }
+
+  function computeFrameFingerprint(video) {
+    try {
+      const c = document.createElement('canvas');
+      c.width = 16;
+      c.height = 9;
+      const ctx = c.getContext('2d');
+      if (!ctx) return '';
+      ctx.drawImage(video, 0, 0, 16, 9);
+      const data = ctx.getImageData(0, 0, 16, 9).data;
+      let hash = '';
+      for (let i = 0; i < data.length; i += 16) {
+        const lum = Math.round((data[i] + data[i + 1] + data[i + 2]) / 48);
+        hash += lum.toString(16);
+      }
+      return hash;
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function maybeCaptureSlideForSummary() {
+    if (!CONFIG.AUTO_SEND_LESSON_SUMMARY || !isInActiveCall()) return;
+    const now = NOW();
+    if (now - STATE.lastSlideCaptureAt < CONFIG.SLIDE_CAPTURE_INTERVAL_SEC * 1000) return;
+    STATE.lastSlideCaptureAt = now;
+
+    try {
+      const videos = [...document.querySelectorAll('video')].filter(video => {
+        if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return false;
+        const rect = video.getBoundingClientRect();
+        return rect.width >= 200 && rect.height >= 120;
+      });
+      if (!videos.length) return;
+      videos.sort((a, b) => {
+        const ra = a.getBoundingClientRect();
+        const rb = b.getBoundingClientRect();
+        return (rb.width * rb.height) - (ra.width * ra.height);
+      });
+      const target = videos[0];
+      const fp = computeFrameFingerprint(target);
+      if (fp && fp === STATE.lastSlideHash) return;
+
+      const frame = capturePresentationFrame({ maxWidth: 1024, quality: 0.76 });
+      if (!frame) return;
+      STATE.lastSlideHash = fp || String(frame.base64.length);
+      STATE.slideFrames.push(frame);
+      if (STATE.slideFrames.length > CONFIG.MAX_SLIDE_FRAMES) STATE.slideFrames.shift();
+    } catch (_) {}
+  }
+
+  async function checkSilenceAndDisconnect() {
+    if (!isInActiveCall() || STATE.leftCallTriggered) return;
+
+    if (CONFIG.DISCONNECT_DETECTOR && !STATE.disconnectAlertSent) {
+      const dialogs = [...document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-live="assertive"]')];
+      const disconnectEl = dialogs.find(el => {
+        if (el.closest('#meet-ua-helper-host')) return false;
+        const txt = normalizeText(el.innerText || '');
+        return /(ви втратили з.?єднання|втрачено з.?єднання|зустріч завершено|you left the meeting|lost your connection|meeting has ended)/i.test(txt);
+      });
+      if (disconnectEl) {
+        STATE.disconnectAlertSent = true;
+        setStatus('Втрачено з’єднання або дзвінок завершено', 'error');
+        await sendTelegram('⚠️ Увага: схоже, в Google Meet втрачено з’єднання або зустріч завершилась.');
+      }
+    }
+
+    if (CONFIG.SILENCE_ALERT_MIN > 0 && STATE.lastCaptionAt && !STATE.silenceAlertSent) {
+      if (NOW() - STATE.lastCaptionAt >= CONFIG.SILENCE_ALERT_MIN * 60 * 1000) {
+        STATE.silenceAlertSent = true;
+        setStatus(`Тиша в Meet > ${CONFIG.SILENCE_ALERT_MIN} хв`, 'waiting');
+        await sendTelegram(`🔇 У Google Meet тиша вже ${CONFIG.SILENCE_ALERT_MIN} хв (немає нових субтитрів) — перевір, чи не завис урок.`);
+      }
+    }
+  }
+
+  function capturePresentationFrame({ maxWidth = 1600, quality = 0.88 } = {}) {
+    if (!CONFIG.CAPTURE_SCREEN_FOR_GEMINI) return null;
+    try {
+      const videos = [...document.querySelectorAll('video')].filter(video => {
+        if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return false;
+        const rect = video.getBoundingClientRect();
+        return rect.width >= 160 && rect.height >= 100;
+      });
+      if (!videos.length) return null;
+
+      videos.sort((a, b) => {
+        const ra = a.getBoundingClientRect();
+        const rb = b.getBoundingClientRect();
+        return (rb.width * rb.height) - (ra.width * ra.height);
+      });
+      const targetVideo = videos[0];
+      const scale = targetVideo.videoWidth > maxWidth ? maxWidth / targetVideo.videoWidth : 1;
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(targetVideo.videoWidth * scale));
+      canvas.height = Math.max(1, Math.round(targetVideo.videoHeight * scale));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+      ctx.drawImage(targetVideo, 0, 0, canvas.width, canvas.height);
+      const dataUrl = canvas.toDataURL('image/jpeg', quality);
+      const base64 = dataUrl.split(',')[1] || '';
+      if (!base64) return null;
+      return { base64, mimeType: 'image/jpeg', width: canvas.width, height: canvas.height };
+    } catch (error) {
+      console.warn('[MeetMate] Screen capture:', error);
+      return null;
+    }
+  }
+
+  async function sendDirectChatMessage(text) {
+    const clean = normalizeText(text);
+    if (!clean) return false;
+    const input = await ensureMeetChatOpen();
+    if (!input) return false;
+
+    // Реалістична затримка набору тексту: чим довший текст, тим довше «друкує» (~130 мс/символ, від 1.5 до 9 сек).
+    const baseDelay = 1300 + clean.length * 130;
+    const jitter = 0.85 + Math.random() * 0.3;
+    const typingDelayMs = Math.min(9000, Math.max(1500, Math.round(baseDelay * jitter)));
+    setStatus(`Друкую в чат (${(typingDelayMs / 1000).toFixed(1)} с)…`, 'active');
+    await SLEEP(typingDelayMs);
+
+    input.focus();
+    if (input.isContentEditable) {
+      input.textContent = clean;
+      input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: clean }));
+    } else {
+      const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value')?.set;
+      if (setter) setter.call(input, clean);
+      else input.value = clean;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    await SLEEP(200);
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+    input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+    return true;
+  }
+
+  const ROLLCALL_TASK_OR_QUESTION_RE = /(\?|до\s+дошки|відпові|поясни|скажи|назви|прочитай|розв|задач|приклад|формул|теорем|тест|самостійн|контрольн|слайд|рисунок|питання|думаєш|зрозумів|зрозуміла|готовий|готова|виходь|підкажи|розкажи|дивись|відкрий|запиши|зроби|порахуй|перевір|включи|увімкни|вимкни|мікрофон|камеру|екран|чат|\b(?:що|як|чому|куди|звідки|скільки|котрий|котра|котрі|який|яка|які)\b)/i;
+
+  function isRollCallContext(matches, recentLines) {
+    if (!CONFIG.AUTO_HANDLE_ROLLCALL || !matches.names.length) return false;
+    const lines = Array.isArray(recentLines) ? recentLines : [String(recentLines || '')];
+    if (!lines.length) return false;
+
+    const currentLine = normalizeText(lines[lines.length - 1] || '').toLocaleLowerCase('uk-UA');
+    // Поточна репліка з твоїм ім'ям має бути короткою (як виклик за списком), без довгих пояснень чи звернень.
+    if (!currentLine || currentLine.length > 42) return false;
+
+    const recentThree = normalizeText(lines.slice(-3).join(' ')).toLocaleLowerCase('uk-UA');
+    if (ROLLCALL_TASK_OR_QUESTION_RE.test(recentThree)) return false;
+
+    // Виключаємо прямі фрази, де ім'я просто вживають у розмові (приклади, звертання, обговорення).
+    const lowerJoined = normalizeText(lines.join(' ')).toLocaleLowerCase('uk-UA');
+    const explicitRollCall = /(перекличк|відмічаємось|відмітимось|відмічу\s+присутн|перевіряємо\s+присутн|кого\s+немає\s+сьогодні|присутні\s+на\s+уроці|відсутні\s+сьогодні)/i.test(lowerJoined);
+    if (explicitRollCall) return true;
+
+    // Без явного слова «перекличка» рахуємо ТІЛЬКИ окремі чисті відповіді (жодних входжень усередині речень) і треба мінімум 3 поспіль.
+    const standaloneReplies = lines.slice(0, -1).filter(item => {
+      const t = normalizeText(item).toLocaleLowerCase('uk-UA').replace(/[.!,]+$/g, '').trim();
+      if (!t || t.length > 18) return false;
+      return /^(?:є|е|э|я\s+є|тут|я\s+тут|присутн(?:ій|я|і|ий)?|немає|нема|відсутн(?:ій|я|і|ий)?|плюс|\+)$/i.test(t);
+    }).length;
+
+    return standaloneReplies >= 3;
+  }
+
+  async function handleRollCall(line, recentContext) {
+    const timestamp = NOW();
+    if (timestamp - STATE.lastRollCallAt < CONFIG.ROLLCALL_COOLDOWN_SEC * 1000) {
+      await sendTelegram(`🔔 Знову назвали твоє ім'я/прізвище:\n${recentContext || line}`);
+      return;
+    }
+
+    // Чекаємо 2.5 с: якщо вчитель договорив питання/завдання після імені — скасовуємо перекличку.
+    setStatus('Схоже на перекличку — перевіряю 2.5 с…', 'waiting');
+    await SLEEP(2500);
+    const freshLines = STATE.buffer.slice(-4).map(item => item.text);
+    const freshTail = normalizeText(freshLines.join(' ')).toLocaleLowerCase('uk-UA');
+    if (ROLLCALL_TASK_OR_QUESTION_RE.test(freshTail)) {
+      setStatus('Перекличку скасовано — це запитання', 'alert');
+      await sendTelegram(`🔔 Назвали твоє ім'я (перекличку скасовано, схоже на запитання):\n${freshLines.join('\n') || line}`);
+      return;
+    }
+
+    STATE.lastRollCallAt = NOW();
+    STATE.lastTriggerAt = NOW();
+
+    const actions = [];
+    if (CONFIG.ROLLCALL_RAISE_HAND) {
+      const raiseBtn = findButtonByLabel(/підняти руку|raise hand|поднять руку/i);
+      if (raiseBtn && raiseBtn.getAttribute('aria-pressed') !== 'true') {
+        raiseBtn.click();
+        actions.push('підняв руку');
+        window.setTimeout(() => {
+          const lowerBtn = findButtonByLabel(/опустити руку|lower hand|опустить руку/i);
+          if (lowerBtn) lowerBtn.click();
+        }, CONFIG.ROLLCALL_LOWER_HAND_AFTER_SEC * 1000);
+      }
+    }
+
+    const actionSummary = actions.length ? actions.join(' і ') : 'зафіксував перекличку';
+    setStatus(`Перекличка: ${actionSummary}`, 'alert');
+
+    if (CONFIG.ROLLCALL_SEND_CHAT) {
+      const phrases = Array.isArray(CONFIG.ROLLCALL_CHAT_PHRASES) && CONFIG.ROLLCALL_CHAT_PHRASES.length
+        ? CONFIG.ROLLCALL_CHAT_PHRASES
+        : ['Є'];
+      const phrase = phrases[Math.floor(Math.random() * phrases.length)];
+      STATE.pendingRollCallText = phrase;
+      STATE.awaitingRollCallEdit = false;
+      const sent = await sendTelegram(
+        `✋ Перекличка в Google Meet (${actionSummary}).\nХочу написати в чат:\n«${phrase}»\n\nФрагмент:\n${recentContext || line}`,
+        {
+          reply_markup: {
+            inline_keyboard: [
+              [
+                { text: '✅ Відправ', callback_data: 'rc_send' },
+                { text: '❌ Не відправляй', callback_data: 'rc_skip' }
+              ],
+              [
+                { text: '✏️ Змінити', callback_data: 'rc_edit' }
+              ]
+            ]
+          }
+        }
+      );
+      if (sent && typeof sent === 'object' && sent.message_id) {
+        STATE.pendingRollCallMsgId = sent.message_id;
+      }
+    } else {
+      await sendTelegram(`✋ Перекличка в Google Meet — ${actionSummary}.\n\nФрагмент:\n${recentContext || line}`);
+    }
+  }
+
+  function startPrepareAnswer(reason) {
+    const now = NOW();
+    if (STATE.prepareInProgress || STATE.replyInProgress) return;
+    if (STATE.preparedAt && (now - STATE.preparedAt) < CONFIG.PREPARE_WINDOW_SEC * 1000) return;
+
+    STATE.preparedAt = now;
+    STATE.preparedReason = reason;
+    STATE.preparedFrame = capturePresentationFrame();
+    STATE.preparedReply = '';
+    setStatus(`Готую відповідь (${reason}) — чекаю ім'я`, 'waiting');
+
+    if (!CONFIG.SEND_TO_GEMINI || !hasAnyAiAccess()) return;
+    const context = STATE.buffer.map(item => item.text).join('\n').slice(-CONFIG.MAX_CONTEXT_CHARS);
+    const frame = STATE.preparedFrame;
+    const prepPrompt = [
+      'Вчитель зараз викликає учня або ставить запитання (' + reason + ').',
+      'Проаналізуй останні репліки вчителя' + (frame ? ' та скріншот екрана/презентації в Meet.' : '.'),
+      'Дай миттєву, максимально коротку відповідь простими словами (1–2 речення), щоб учень міг одразу сказати вголос.',
+      'Контекст субтитрів:',
+      context
+    ].join('\n\n');
+
+    STATE.prepareInProgress = true;
+    const promise = askGemini(prepPrompt, frame, {
+      thinkingLevel: 'low',
+      maxOutputTokens: 240,
+      timeout: 9000
+    }).then(reply => {
+      if (reply && NOW() - now <= CONFIG.PREPARE_WINDOW_SEC * 1000) STATE.preparedReply = reply.slice(0, CONFIG.AI_REPLY_MAX_CHARS);
+      return STATE.preparedReply;
+    }).catch(() => '').finally(() => {
+      STATE.prepareInProgress = false;
+    });
+    STATE.preparedPromise = promise;
+  }
+
+  async function handleTrigger(line, matches) {
+    const timestamp = NOW();
+    const eventTimestamp = timestamp;
+    const hasName = matches.names.length > 0;
+    const hasKeyword = matches.keywords.length > 0;
+    const signature = [...matches.names, ...matches.keywords].sort().join('|');
+    if (!hasName && !hasKeyword) return;
+    const URGENT_EXAM_RE = /(тест|тестик|тестуван|самостійн|самостоятельн|контрольн|лабораторн|лабораторк|діагностичн|підсумков|перевірочн|с\/р|к\/р)/i;
+    const isUrgentExam = matches.keywords.some(k => URGENT_EXAM_RE.test(k));
+    if (hasName) {
+      const sinceName = timestamp - STATE.lastNameTriggerAt;
+      if (sinceName < 12000) return;
+      if (sinceName < 25000 && isSimilarTriggerLine(STATE.lastTriggeredNameLine, line)) return;
+      STATE.lastNameTriggerAt = timestamp;
+      STATE.lastTriggeredNameLine = line;
+      pushDiagLog(`Тригер імені: ${matches.names.join(', ')}`);
+    } else if (isUrgentExam) {
+      const freshKeywords = matches.keywords.filter(k => {
+        const last = STATE.keywordLastFired.get(k) || 0;
+        return timestamp - last >= 30000;
+      });
+      if (!freshKeywords.length) return;
+      if (timestamp - STATE.lastUrgentKeywordAt < 10000) return;
+      STATE.lastUrgentKeywordAt = timestamp;
+      for (const k of freshKeywords) STATE.keywordLastFired.set(k, timestamp);
+      pushDiagLog(`Екзаменаційне слово: ${freshKeywords.join(', ')}`);
+    } else {
+      const freshKeywords = matches.keywords.filter(k => {
+        const last = STATE.keywordLastFired.get(k) || 0;
+        return timestamp - last >= CONFIG.DUPLICATE_MEMORY_SEC * 1000;
+      });
+      if (!freshKeywords.length) return;
+      if (timestamp - STATE.lastTriggerAt < CONFIG.COOLDOWN_SEC * 1000) return;
+      for (const k of freshKeywords) STATE.keywordLastFired.set(k, timestamp);
+    }
+
+    STATE.lastTriggerAt = timestamp;
+    STATE.lastTriggerSignature = signature;
+    setStatus(`Збіг: ${[...matches.names, ...matches.keywords].join(', ')}`, 'alert');
+
+    const hasPreparedContext = hasName && STATE.preparedAt && ((timestamp - STATE.preparedAt) <= CONFIG.PREPARE_WINDOW_SEC * 1000);
+    const preparedReasonNote = hasPreparedContext ? STATE.preparedReason : '';
+    const preCapturedFrame = hasPreparedContext ? STATE.preparedFrame : null;
+    const claimedPreparedReply = hasPreparedContext ? STATE.preparedReply : '';
+    const claimedPreparedPromise = hasPreparedContext ? STATE.preparedPromise : null;
+    if (hasPreparedContext) {
+      STATE.preparedAt = 0;
+      STATE.preparedReason = '';
+      STATE.preparedFrame = null;
+      STATE.preparedReply = '';
+      STATE.preparedPromise = null;
+    }
+
+    const recentLines = STATE.buffer.slice(-6).map(item => item.text);
+    if (!hasPreparedContext && isRollCallContext(matches, recentLines)) {
+      await handleRollCall(line, recentLines.slice(-4).join('\n'));
+      return;
+    }
+
+    const context = STATE.buffer.map(item => item.text).join('\n').slice(-CONFIG.MAX_CONTEXT_CHARS);
+    const localTime = new Date().toLocaleTimeString('uk-UA', { hour: '2-digit', minute: '2-digit' });
+    const lessonObj = getCurrentScheduledLesson();
+    const subjectTag = lessonObj ? ` (${lessonObj.subject})` : '';
+    const matchText = [
+      ...matches.names.map(value => `ім'я/прізвище: ${value}`),
+      ...matches.keywords.map(value => `ключове слово: ${value}`),
+      ...(preparedReasonNote ? [`контекст: ${preparedReasonNote}`] : [])
+    ].join('; ');
+
+    const urgentHeader = hasName
+      ? `🚨🚨🚨 ТЕБЕ КЛИЧУТЬ${subjectTag.toUpperCase()}! 🚨🚨🚨`
+      : `⚠️ УВАГА НА УРОЦІ${subjectTag.toUpperCase()}!`;
+
+    const notice = [
+      urgentHeader,
+      `⏰ ${localTime} | ${matchText}`,
+      '',
+      '💬 Останні субтитри:',
+      context || line
+    ].join('\n');
+
+    // Для імені спочатку кидаємо миттєвий короткий пуш, щоб не чекати навіть зайвих мілісекунд.
+    const pingPromise = hasName
+      ? sendTelegram(`🚨 ТЕБЕ КЛИЧУТЬ${subjectTag}: «${line.slice(-120)}»`)
+      : Promise.resolve(true);
+    const noticePromise = pingPromise.then(() =>
+      CONFIG.SEND_RAW_CONTEXT_TO_TELEGRAM
+        ? sendTelegram(notice)
+        : sendTelegram(`${urgentHeader} (${localTime}) — ${matchText}.`)
+    );
+
+    // Загальнокласне ключове слово — лише сигнал на панелі/в Telegram.
+    // Не викликаємо Gemini, не робимо скриншот і не надсилаємо AI-відповідь.
+    if (!hasName) {
+      setStatus(`Навчальна подія: ${matches.keywords.join(', ')}`, 'alert');
+      await noticePromise;
+      return;
+    }
+
+    if (!CONFIG.SEND_TO_GEMINI || !hasAnyAiAccess() || STATE.replyInProgress) return;
+    STATE.replyInProgress = true;
+    try {
+      if (!claimedPreparedReply && !claimedPreparedPromise) {
+        await SLEEP(1300);
+      }
+      const freshContext = STATE.buffer.map(item => item.text).join('\n').slice(-CONFIG.MAX_CONTEXT_CHARS) || context || line;
+      const screenFrame = capturePresentationFrame() || preCapturedFrame;
+      const fastPrompt = [
+        'Проаналізуй останні репліки вчителя' + (screenFrame ? ' та прикріплений скріншот екрана/презентації в Meet.' : '.'),
+        'Дай миттєву, максимально коротку відповідь простими словами (1–2 речення), щоб учень міг одразу сказати вголос.',
+        'Контекст субтитрів:',
+        freshContext
+      ].join('\n\n');
+
+      const fastSourcePromise = claimedPreparedReply
+        ? Promise.resolve(claimedPreparedReply)
+        : (claimedPreparedPromise
+            ? claimedPreparedPromise.then(pre => pre || askGemini(fastPrompt, screenFrame, {
+                thinkingLevel: 'low',
+                maxOutputTokens: 240,
+                timeout: 9000
+              }))
+            : askGemini(fastPrompt, screenFrame, {
+                thinkingLevel: 'low',
+                maxOutputTokens: 240,
+                timeout: 6000
+              }));
+
+      const fastTask = fastSourcePromise.then(async reply => {
+        if (!reply || NOW() - eventTimestamp > 45000) return; // Не надсилати відповіді на застарілі фрази.
+        const cleanReply = reply.slice(0, CONFIG.AI_REPLY_MAX_CHARS);
+        if (CONFIG.SEND_AI_REPLY_TO_TELEGRAM) {
+          await sendTelegram(`⚡ Швидка відповідь:\n${cleanReadableText(cleanReply)}`);
+        }
+        await postReplyToMeetChat(cleanReply);
+        if (!CONFIG.AUTO_POST_AI_REPLY_TO_MEET_CHAT) {
+          setStatus('Швидка відповідь надіслана в Telegram', 'active');
+        }
+      });
+
+      const tasks = [fastTask];
+      if (CONFIG.SEND_DETAILED_FOLLOWUP_REPLY && CONFIG.SEND_AI_REPLY_TO_TELEGRAM) {
+        const detailedPrompt = [
+          'Проаналізуй останні репліки вчителя' + (screenFrame ? ' та прикріплений скріншот екрана/презентації в Meet.' : '.'),
+          'Поясни простими словами, як саме отримати правильну відповідь або розв’язати завдання крок за кроком (4–6 коротких речень, без зайвої води), щоб учень міг упевнено пояснити вчителю, якщо перепитають.',
+          'Контекст субтитрів:',
+          freshContext
+        ].join('\n\n');
+
+        const detailedTask = askGemini(detailedPrompt, screenFrame, {
+          thinkingLevel: 'medium',
+          maxOutputTokens: 700,
+          timeout: 18000,
+          systemInstruction: [
+            'Ти — терплячий репетитор, який підказує учню прямо під час уроку простими людськими словами.',
+            'Розклади пояснення по поличках: спочатку короткий висновок, потім 2–4 прості кроки чому так (за формулами/даними зі скріншота, якщо він є).',
+            'Не пиши вступів на кшталт «Ось детальне пояснення». Лише сама суть.'
+          ].join(' ')
+        }).then(async detailed => {
+          if (!detailed || NOW() - eventTimestamp > 60000) return;
+          await sendTelegram(`📖 Детальніше (простими словами):\n${cleanReadableText(detailed).slice(0, 1800)}`);
+        });
+        tasks.push(detailedTask);
+      }
+
+      await Promise.allSettled(tasks);
+    } finally {
+      await noticePromise;
+      STATE.replyInProgress = false;
+    }
+  }
+
+  function findLeaveButton() {
+    return findButtonByLabel(/leave call|залишити дзвінок|залишити зустріч|залишити виклик|вийти з дзвінка|завершити виклик|завершити дзвінок|покинуть встречу|завершить звонок/i);
+  }
+
+  function isInActiveCall() {
+    if (findLeaveButton()) return true;
+    // Додаткова перевірка: кнопки підняття руки чи субтитрів бувають лише всередині дзвінка.
+    return !!findButtonByLabel(/підняти руку|raise hand|увімкнути субтитри|субтитри|captions/i);
+  }
+
+  function findCaptionsButton() {
+    const buttons = [...document.querySelectorAll('button,[role="button"]')];
+    return buttons.find(button => {
+      if (button.disabled) return false;
+      const label = normalizeText(`${button.getAttribute('aria-label') || ''} ${button.getAttribute('title') || ''} ${button.innerText || ''}`).toLocaleLowerCase('uk-UA');
+      const matchesCaption = /(субтитр|caption|subtitle|титр)/i.test(label);
+      const isTranslateOnly = /(перекласти|translate)/i.test(label) && !/субтитр|caption/i.test(label);
+      const startsWithTurnOff = /^(вимкнути|turn off|disable|отключить|сховати)\b/i.test(label);
+      return matchesCaption && !isTranslateOnly && !startsWithTurnOff;
+    }) || null;
+  }
+
+  async function maybeEnableCaptions() {
+    if (!CONFIG.AUTO_ENABLE_CAPTIONS || STATE.captionsEnableBusy || STATE.captionsConfirmedOn || !isInActiveCall()) return;
+
+    // Якщо субтитри вже знайдено на сторінці або кнопка вже натиснута — нічого не робимо.
+    const existingRoot = findCaptionsRoot();
+    if (existingRoot) {
+      STATE.captionsConfirmedOn = true;
+      return;
+    }
+
+    const target = findCaptionsButton();
+    if (target && (target.getAttribute('aria-pressed') === 'true' || target.getAttribute('aria-checked') === 'true')) {
+      STATE.captionsConfirmedOn = true;
+      return;
+    }
+
+    const now = NOW();
+    const waitMs = target ? CONFIG.CAPTIONS_CHECK_INTERVAL_SEC * 1000 : 750;
+    if (now - STATE.lastCaptionsAttemptAt < waitMs) return;
+    STATE.lastCaptionsAttemptAt = now;
+
+    STATE.captionsEnableBusy = true;
+    try {
+      if (target) {
+        const targetLabel = normalizeText(`${target.getAttribute('aria-label') || ''} ${target.innerText || ''}`).toLocaleLowerCase('uk-UA');
+        const isDirectCcBtn = /(увімкнути субтитри|вимкнути субтитри|turn on captions|turn off captions|включить субтитры)/i.test(targetLabel);
+        target.click();
+        await SLEEP(250);
+        if (isDirectCcBtn) {
+          STATE.captionsConfirmedOn = true;
+          setStatus('Субтитри увімкнено — очікую мовлення', 'active');
+          return;
+        }
+
+        const menuItems = [...document.querySelectorAll('[role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], button, li')];
+        const captionItem = menuItems.find(item => {
+          if (item === target || isHelperOrControlElement(item) && item.closest('#meet-ua-helper-host')) return false;
+          const text = normalizeText(`${item.getAttribute('aria-label') || ''} ${item.innerText || ''}`).toLocaleLowerCase('uk-UA');
+          return /(увімкнути субтитри|субтитри в реальному часі|turn on captions|live captions)/i.test(text) &&
+            !/(перекласти|translate)/i.test(text);
+        });
+
+        if (captionItem) {
+          const itemText = normalizeText(`${captionItem.getAttribute('aria-label') || ''} ${captionItem.innerText || ''}`).toLocaleLowerCase('uk-UA');
+          const alreadyOn = captionItem.getAttribute('aria-checked') === 'true' ||
+            captionItem.getAttribute('aria-pressed') === 'true' ||
+            /субтитри в реальному часі|✓|✔/i.test(itemText);
+
+          if (alreadyOn) {
+            // Субтитри вже увімкнені — просто закриваємо меню, не перемикаючи їх назад.
+            document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true }));
+            STATE.captionsConfirmedOn = true;
+            setStatus('Субтитри вже увімкнені', 'active');
+          } else {
+            captionItem.click();
+            await SLEEP(200);
+            STATE.captionsConfirmedOn = true;
+            setStatus('Субтитри увімкнено — очікую мовлення', 'active');
+          }
+          return;
+        }
+
+        setStatus('Перевіряю увімкнення субтитрів…', 'waiting');
+        return;
+      }
+
+      if (document.activeElement && !/INPUT|TEXTAREA/.test(document.activeElement.tagName)) {
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', code: 'KeyC', keyCode: 67, which: 67, bubbles: true }));
+        document.body.dispatchEvent(new KeyboardEvent('keyup', { key: 'c', code: 'KeyC', keyCode: 67, which: 67, bubbles: true }));
+      }
+    } finally {
+      STATE.captionsEnableBusy = false;
+    }
+  }
+
+  function getParticipantCount() {
+    const peopleBtn = findButtonByLabel(/show everyone|учасник|показати всіх|люди|people|показать всех|осіб/i);
+    if (peopleBtn) {
+      const candidates = [
+        peopleBtn.getAttribute('aria-label') || '',
+        peopleBtn.innerText || '',
+        peopleBtn.parentElement ? peopleBtn.parentElement.innerText : ''
+      ];
+      for (const raw of candidates) {
+        const match = /\b(\d{1,3})\b/.exec(normalizeText(raw));
+        if (match) {
+          const n = Number(match[1]);
+          if (n >= 1 && n <= 500) return n;
+        }
+      }
+    }
+
+    const extraEl = [...document.querySelectorAll('[aria-label*="учасник" i], [aria-label*="осіб" i], [aria-label*="people" i], [aria-label*="participant" i]')].find(el => !el.closest('#meet-ua-helper-host'));
+    if (extraEl) {
+      const match = /\b(\d{1,3})\b/.exec(normalizeText(`${extraEl.getAttribute('aria-label') || ''} ${extraEl.innerText || ''}`));
+      if (match) {
+        const n = Number(match[1]);
+        if (n >= 1 && n <= 500) return n;
+      }
+    }
+
+    // Запасний пошук для мобільного/планшетного Meet: плашка з числом у правому верхньому кутку.
+    const vw = window.innerWidth || 1000;
+    const topBadges = [...document.querySelectorAll('button, [role="button"], span, div')];
+    for (const el of topBadges) {
+      if (el.closest('#meet-ua-helper-host')) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 14 || rect.width > 160 || rect.height < 14 || rect.height > 60) continue;
+      if (rect.top < 0 || rect.top > 120 || rect.left < vw * 0.6) continue;
+      const txt = normalizeText(el.innerText || '');
+      if (/^\d{1,3}$/.test(txt)) {
+        const n = Number(txt);
+        if (n >= 1 && n <= 500) return n;
+      }
+    }
+    return null;
+  }
+
+  function getCurrentScheduledLesson() {
+    if (!CONFIG.SCHEDULE_ENABLED) return null;
+    const now = new Date();
+    const day = now.getDay() === 0 ? 7 : now.getDay();
+    const weekType = getCurrentWeekType(now);
+    const current = now.getHours() * 60 + now.getMinutes();
+    return CONFIG.LESSON_SCHEDULE.find(item => {
+      if (!lessonMatchesDayAndWeek(item, day, weekType) || !location.href.startsWith(item.url)) return false;
+      const start = timeToMinutes(item.start);
+      const end = timeToMinutes(item.end);
+      return Number.isFinite(start) && Number.isFinite(end) &&
+        current >= start - CONFIG.OPEN_BEFORE_MINUTES && current <= end + 10;
+    }) || null;
+  }
+
+  async function generateAndSendLessonSummary({ manual = false, preCapturedFrame = null } = {}) {
+    if (STATE.summaryInProgress) return false;
+    if (!CONFIG.SEND_TO_GEMINI || !hasAnyAiAccess()) {
+      if (manual) setStatus('Не заповнений GEMINI_API_KEY', 'error');
+      return false;
+    }
+
+    const transcript = STATE.lessonTranscript.join('\n').slice(-CONFIG.MAX_SUMMARY_TRANSCRIPT_CHARS);
+    const currentFrame = preCapturedFrame || capturePresentationFrame();
+    const allSlides = [...STATE.slideFrames];
+    if (currentFrame) allSlides.push(currentFrame);
+    const framesToSend = allSlides.slice(-CONFIG.MAX_SLIDE_FRAMES);
+
+    if (!manual && STATE.lessonTranscript.length < 3 && !framesToSend.length) return false;
+    if (manual && !transcript && !framesToSend.length) {
+      setStatus('Немає субтитрів чи слайдів для конспекту', 'waiting');
+      return false;
+    }
+
+    STATE.summaryInProgress = true;
+    if (manual) setStatus('Готую конспект уроку…', 'waiting');
+
+    try {
+      const lesson = getCurrentScheduledLesson();
+      const subjectLabel = lesson ? lesson.subject : 'Google Meet';
+      const prompt = [
+        `Склади змістовний, але зрозумілий конспект уроку (${subjectLabel}) для учня за субтитрами` + (framesToSend.length ? ` та ${framesToSend.length} збереженими слайдами/кадрами дошки.` : '.'),
+        'Обов’язково перенеси важливі тези, визначення та формули прямо зі слайдів презентації (якщо вони на картинках), а не лише з розмови.',
+        'Структура (українською, простими словами, без води):',
+        '📌 Тема уроку',
+        '📐 Усі важливі формули, правила та визначення (списком)',
+        '📝 Ключові приклади та хід розв’язання з уроку',
+        '💡 На що вчитель звернув особливу увагу / підказки',
+        '🏠 Д/з: якщо згадувалось у мовленні або на слайді (якщо не було — напиши «Не оголошувалось»).',
+        '',
+        'Субтитри уроку:',
+        transcript || '(Субтитрів майже не було — спирайся на слайди/екран)'
+      ].join('\n');
+
+      const summary = await askGemini(prompt, framesToSend, {
+        thinkingLevel: 'low',
+        maxOutputTokens: 1800,
+        maxPromptChars: CONFIG.MAX_SUMMARY_TRANSCRIPT_CHARS + 2500,
+        timeout: 35000,
+        systemInstruction: [
+          'Ти — шкільний помічник, який робить детальний, але легкий для читання конспект наприкінці уроку українською мовою.',
+          'Збережи всю корисну інформацію і зі слайдів презентації, і з пояснень учителя: формули, теореми, правила, ключові кроки розв’язання прикладів, важливі акценти та Д/з.',
+          'Пиши простими словами, структуровано, без вступної води. НЕ використовуй Markdown (жодних **, *, #, __) та LaTeX (жодних $, \\frac, \\cdot, \\approx) — пиши формули звичайними людськими символами (a/b, ×, ≈, √, ²). Якщо чогось немає в субтитрах чи на слайдах — не вигадуй.'
+        ].join(' ')
+      });
+
+      if (summary) {
+        STATE.summarySentForCall = true;
+        saveHomeworkFromSummary(subjectLabel, summary);
+        await sendTelegram(`📚 Конспект уроку (${subjectLabel}):\n\n${cleanReadableText(summary).slice(0, 3800)}`);
+        if (manual) setStatus('Конспект надіслано в Telegram', 'active');
+        return true;
+      }
+      return false;
+    } finally {
+      STATE.summaryInProgress = false;
+    }
+  }
+
+  async function maybeSendScheduledEndSummary() {
+    if (!CONFIG.AUTO_SEND_LESSON_SUMMARY || !CONFIG.SUMMARY_AT_SCHEDULED_END || !CONFIG.SCHEDULE_ENABLED) return;
+    if (STATE.summaryInProgress) return;
+    if (NOW() - STATE.lastSummaryAttemptAt < 60000) return;
+
+    const now = new Date();
+    const day = now.getDay() === 0 ? 7 : now.getDay();
+    const weekType = getCurrentWeekType(now);
+    const current = now.getHours() * 60 + now.getMinutes();
+
+    const endingLesson = CONFIG.LESSON_SCHEDULE.find(item => {
+      if (!lessonMatchesDayAndWeek(item, day, weekType) || !location.href.startsWith(item.url)) return false;
+      const end = timeToMinutes(item.end);
+      return Number.isFinite(end) && current >= end && current <= end + 10;
+    });
+    if (!endingLesson) return;
+
+    const key = `${now.getFullYear()}-${now.getMonth()+1}-${now.getDate()}-${endingLesson.day}-${endingLesson.end}`;
+    if (STATE.summaryLastKey === key) return;
+    STATE.lastSummaryAttemptAt = NOW();
+    const ok = await generateAndSendLessonSummary();
+    if (ok) STATE.summaryLastKey = key;
+  }
+
+  async function leaveCallAndReset(reasonText) {
+    if (STATE.leftCallTriggered) return;
+    STATE.leftCallTriggered = true;
+    setStatus('Готую конспект і виходжу…', 'alert');
+
+    const finalFrame = (CONFIG.AUTO_SEND_LESSON_SUMMARY && CONFIG.SUMMARY_ON_LEAVE && !STATE.summarySentForCall)
+      ? capturePresentationFrame()
+      : null;
+
+    if (CONFIG.AUTO_SEND_LESSON_SUMMARY && CONFIG.SUMMARY_ON_LEAVE && !STATE.summarySentForCall) {
+      let waitMs = 0;
+      while (STATE.summaryInProgress && waitMs < 25000) {
+        await SLEEP(400);
+        waitMs += 400;
+      }
+      if (!STATE.summarySentForCall) {
+        await generateAndSendLessonSummary({ preCapturedFrame: finalFrame });
+      }
+    }
+
+    const leaveBtn = findLeaveButton();
+    if (leaveBtn) leaveBtn.click();
+
+    clearTranscriptBackup();
+    await sendTelegram(reasonText);
+    await SLEEP(1200);
+    // Переходимо на чисту вкладку meet.google.com, щоб чекати наступний урок за розкладом.
+    window.location.assign('https://meet.google.com/');
+  }
+
+  async function notifyParticipantsDrop(count) {
+    if (STATE.dropAlertSent) return;
+    STATE.dropAlertSent = true;
+    setStatus(`Людей стало мало (${count}/${STATE.peakParticipants}) — надіслав у TG`, 'alert');
+
+    const sent = await sendTelegram(
+      `⚠️ У Google Meet різко поменшало людей: залишилось ${count} (було ${STATE.peakParticipants}).\nСхоже на тривогу або кінець уроку.`,
+      {
+        reply_markup: {
+          inline_keyboard: [[{ text: '🚪 Вийти з уроку', callback_data: 'leave_call' }]]
+        }
+      }
+    );
+    if (sent && typeof sent === 'object' && sent.message_id) {
+      STATE.dropAlertMessageId = sent.message_id;
+    }
+  }
+
+  function checkAutoLeave() {
+    if (STATE.leftCallTriggered || !isInActiveCall()) return;
+    maybeSendScheduledEndSummary();
+
+    // 1. Реакція на різке зменшення людей (тривога або відпустили раніше).
+    if (CONFIG.DROP_ACTION !== 'off') {
+      const count = getParticipantCount();
+      if (count !== null) {
+        if (count > STATE.peakParticipants) STATE.peakParticipants = count;
+        if (count >= CONFIG.MIN_PEAK_PARTICIPANTS) STATE.dropAlertSent = false;
+
+        if (STATE.peakParticipants >= CONFIG.MIN_PEAK_PARTICIPANTS && count <= CONFIG.LEAVE_WHEN_PARTICIPANTS_AT_MOST) {
+          if (!STATE.lowParticipantsSince) {
+            STATE.lowParticipantsSince = NOW();
+          } else if (NOW() - STATE.lowParticipantsSince >= CONFIG.DROP_CONFIRM_SEC * 1000) {
+            if (STATE.goodbyeSpeakers.size >= 2 || STATE.goodbyeHits.length >= 3) {
+              leaveCallAndReset(`👋 Кількість учасників різко зменшилась до ${count}, одночасно зафіксовано кілька прощань — завершую урок.`);
+              return;
+            }
+            if (CONFIG.DROP_ACTION === 'auto') {
+              leaveCallAndReset(`🚪 Вийшов із Google Meet: учасників стало ${count} (було ${STATE.peakParticipants}) — схоже на тривогу або кінець уроку.`);
+              return;
+            }
+            if (CONFIG.DROP_ACTION === 'notify' && !STATE.dropAlertSent) {
+              notifyParticipantsDrop(count);
+            }
+          }
+        } else {
+          STATE.lowParticipantsSince = 0;
+        }
+      }
+    }
+
+    // 2. Страховка: вихід після кінця уроку за розкладом (якщо немає спареного уроку за тим же URL).
+    if (CONFIG.AUTO_LEAVE_AT_END && CONFIG.SCHEDULE_ENABLED) {
+      const now = new Date();
+      const day = now.getDay() === 0 ? 7 : now.getDay();
+      const weekType = getCurrentWeekType(now);
+      const current = now.getHours() * 60 + now.getMinutes();
+
+      const finishedLesson = CONFIG.LESSON_SCHEDULE.find(item => {
+        if (!lessonMatchesDayAndWeek(item, day, weekType)) return false;
+        if (!location.href.startsWith(item.url)) return false;
+        const end = timeToMinutes(item.end);
+        return Number.isFinite(end) && current >= end + Math.max(CONFIG.LEAVE_AFTER_END_MINUTES, CONFIG.SCHEDULE_END_GRACE_MIN) && current <= end + 15;
+      });
+
+      if (finishedLesson) {
+        const hasPairedNext = CONFIG.LESSON_SCHEDULE.some(item => {
+          if (!lessonMatchesDayAndWeek(item, day, weekType) || item.url !== finishedLesson.url) return false;
+          const nextStart = timeToMinutes(item.start);
+          const prevEnd = timeToMinutes(finishedLesson.end);
+          return Number.isFinite(nextStart) && nextStart > prevEnd && nextStart - prevEnd <= 25;
+        });
+
+        if (hasPairedNext) {
+          const pKey = `${day}-${finishedLesson.end}`;
+          if (STATE.pairedNoticeKey !== pKey) {
+            STATE.pairedNoticeKey = pKey;
+            STATE.summarySentForCall = false;
+            sendTelegram(
+              `⏸ Перша частина пари «${finishedLesson.subject}» закінчилась — залишаюсь на другу половину (якщо у вас перерва, вийду сам при виході класу або натисни кнопку нижче).`,
+              {
+                reply_markup: {
+                  inline_keyboard: [[{ text: '🚪 Вийти на перерву', callback_data: 'leave_call' }]]
+                }
+              }
+            );
+          }
+        } else {
+          const hasMoreToday = CONFIG.LESSON_SCHEDULE.some(item => {
+            if (!lessonMatchesDayAndWeek(item, day, weekType)) return false;
+            const s = timeToMinutes(item.start);
+            return Number.isFinite(s) && s > timeToMinutes(finishedLesson.end);
+          });
+          leaveCallAndReset(
+            `🚪 Урок «${finishedLesson.subject}» закінчився за розкладом — вийшов із дзвінка.` +
+            (!hasMoreToday ? `\n\n${formatDailyHomeworkMessage()}` : '')
+          );
+        }
+      }
+    }
+  }
+
+  function timeToMinutes(value) {
+    const match = /^(\d{2}):(\d{2})$/.exec(String(value || ''));
+    if (!match) return NaN;
+    const h = Number(match[1]), m = Number(match[2]);
+    return h <= 23 && m <= 59 ? h * 60 + m : NaN;
+  }
+
+  function getCurrentWeekType(now = new Date()) {
+    const parts = String(CONFIG.WEEK_ANCHOR_DATE || '2026-12-14').split('-').map(Number);
+    const anchorDate = new Date(parts[0], parts[1] - 1, parts[2]);
+    const anchorMonday = new Date(anchorDate.getFullYear(), anchorDate.getMonth(), anchorDate.getDate());
+    anchorMonday.setDate(anchorMonday.getDate() - ((anchorMonday.getDay() + 6) % 7));
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const thisMonday = new Date(today);
+    thisMonday.setDate(thisMonday.getDate() - ((thisMonday.getDay() + 6) % 7));
+    const weekIndex = Math.round((thisMonday - anchorMonday) / 604800000);
+    const anchorType = CONFIG.WEEK_ANCHOR_TYPE === 'B' ? 'B' : 'A';
+    return Math.abs(weekIndex % 2) === 0 ? anchorType : (anchorType === 'A' ? 'B' : 'A');
+  }
+
+  function lessonMatchesDayAndWeek(item, day, weekType) {
+    return item.day === day && (!item.week || item.week === weekType);
+  }
+
+  function getUpcomingLesson(now = new Date()) {
+    if (!CONFIG.SCHEDULE_ENABLED) return null;
+    const day = now.getDay() === 0 ? 7 : now.getDay();
+    const weekType = getCurrentWeekType(now);
+    const current = now.getHours() * 60 + now.getMinutes();
+    return CONFIG.LESSON_SCHEDULE.find(item => {
+      if (!lessonMatchesDayAndWeek(item, day, weekType)) return false;
+      const start = timeToMinutes(item.start);
+      return Number.isFinite(start) && current >= start - CONFIG.OPEN_BEFORE_MINUTES &&
+        current < start + CONFIG.OPEN_AFTER_MINUTES;
+    }) || null;
+  }
+
+  function getTodayKey() {
+    const d = new Date();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    return `${d.getFullYear()}-${mm}-${dd}`;
+  }
+
+  function isSchedulePaused() {
+    try {
+      const val = window.localStorage ? (localStorage.getItem(CONFIG.PAUSE_STORAGE_KEY) || '') : '';
+      if (!val) return false;
+      if (val === 'always') return true;
+      if (val === `today:${getTodayKey()}`) return true;
+      localStorage.removeItem(CONFIG.PAUSE_STORAGE_KEY);
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function setSchedulePause(mode) {
+    try {
+      if (!window.localStorage) return;
+      if (!mode) {
+        localStorage.removeItem(CONFIG.PAUSE_STORAGE_KEY);
+      } else if (mode === 'always') {
+        localStorage.setItem(CONFIG.PAUSE_STORAGE_KEY, 'always');
+      } else {
+        localStorage.setItem(CONFIG.PAUSE_STORAGE_KEY, `today:${getTodayKey()}`);
+      }
+    } catch (_) {}
+  }
+
+  function scanMeetChatLinks() {
+    if (!CONFIG.MEET_CHAT_LINK_FORWARDER || !isInActiveCall()) return;
+    const now = NOW();
+    if (now - STATE.lastChatLinkScanAt < 2500) return;
+    STATE.lastChatLinkScanAt = now;
+
+    try {
+      const chatNodes = [...document.querySelectorAll('[data-message-text], [data-sender-name], [jsname="xySENc"], [aria-label*="Повідомлення" i], [aria-label*="Чат" i], [aria-label*="Chat" i]')];
+      if (!chatNodes.length) return;
+      const scope = chatNodes;
+      const links = new Set();
+      for (const node of scope) {
+        if (!node || (node.closest && node.closest('#meet-ua-helper-host'))) continue;
+        node.querySelectorAll('a[href^="http"]').forEach(a => links.add(a));
+      }
+      for (const a of links) {
+        if (a.closest('#meet-ua-helper-host')) continue;
+        const href = String(a.href || '').trim();
+        if (!href || /^https:\/\/(?:support\.google\.com|policies\.google\.com|accounts\.google\.com)/i.test(href)) continue;
+        if (STATE.seenChatLinks.has(href)) continue;
+        STATE.seenChatLinks.add(href);
+        const msgBox = a.closest('[data-message-text], [data-sender-name], [role="listitem"]') || a.parentElement;
+        const msgText = normalizeText(msgBox ? msgBox.innerText : a.textContent).slice(0, 300);
+        sendTelegram(`🔗 Нове посилання в чаті Meet:\n${msgText ? msgText + '\n' : ''}${href}`);
+      }
+    } catch (_) {}
+  }
+
+  function checkLobbyTimeout() {
+    if (!CONFIG.AUTO_JOIN || isSchedulePaused() || isInActiveCall() || STATE.lobbyTimeoutHandled) return;
+    if (!/^\/[a-z]{3}-[a-z]{4}-[a-z]{3}/i.test(location.pathname)) return;
+    const bodyText = normalizeText(document.body ? document.body.innerText : '').toLocaleLowerCase('uk-UA');
+    const inLobby = STATE.joinedForCurrentPage ||
+      /(зачекайте, скоро вас приєднають|попросили приєднатися|asking to join|you'll join the call when someone lets you in|ожидание организатора)/i.test(bodyText);
+    if (!inLobby) return;
+    if (!STATE.lobbyEnteredAt) {
+      STATE.lobbyEnteredAt = NOW();
+      return;
+    }
+    const limitMs = Math.max(1, Number(CONFIG.LOBBY_TIMEOUT_MIN) || 12) * 60 * 1000;
+    if (NOW() - STATE.lobbyEnteredAt >= limitMs) {
+      STATE.lobbyTimeoutHandled = true;
+      setStatus('Таймаут лобі — повертаюсь на головну Meet', 'alert');
+      sendTelegram(`⏳ У лобі Meet вже ${CONFIG.LOBBY_TIMEOUT_MIN} хв без входу — схоже, урок скасували або вчитель не пускає. Повертаюсь на головну Meet.`);
+      window.setTimeout(() => {
+        window.location.assign('https://meet.google.com/');
+      }, 1500);
+    }
+  }
+
+  function maybeOpenScheduledLesson() {
+    if (isSchedulePaused()) {
+      if (location.pathname === '/' || location.pathname === '') setStatus('⏸ Розклад на паузі', 'waiting');
+      return;
+    }
+    const lesson = getUpcomingLesson();
+    if (!lesson) return;
+    const now = new Date();
+    const key = `${now.getFullYear()}-${now.getMonth()+1}-${now.getDate()}-${lesson.day}-${lesson.start}`;
+    if (STATE.scheduleLastOpenKey === key) return;
+    if (location.href.startsWith(lesson.url)) {
+      STATE.scheduleLastOpenKey = key;
+      return;
+    }
+    STATE.scheduleLastOpenKey = key;
+    setStatus(`Відкриваю: ${lesson.subject}`, 'alert');
+    window.location.assign(lesson.url);
+  }
+
+  function findControlButton(includePattern, excludePattern) {
+    return [...document.querySelectorAll('button,[role="button"]')].find(element => {
+      if (element.disabled || element.closest('#meet-ua-helper-host')) return false;
+      const label = normalizeText([
+        element.getAttribute('aria-label') || '',
+        element.getAttribute('title') || '',
+        element.innerText || ''
+      ].join(' ')).toLocaleLowerCase('uk-UA');
+      return includePattern.test(label) && !(excludePattern && excludePattern.test(label));
+    }) || null;
+  }
+
+  function findMicControlButton() {
+    return findControlButton(
+      /(turn on microphone|turn off microphone|увімкнути мікрофон|вимкнути мікрофон|включить микрофон|выключить микрофон|mute microphone|unmute microphone)/i,
+      /(налаштування|параметри|settings|options|menu|меню|додатков|more)/i
+    );
+  }
+
+  function findCameraControlButton() {
+    return findControlButton(
+      /(turn on camera|turn off camera|увімкнути камеру|вимкнути камеру|включить камеру|выключить камеру|turn on video|turn off video)/i,
+      /(налаштування|параметри|settings|options|menu|меню|ефект|effect|фон|background|more)/i
+    );
+  }
+
+  function isControlButtonOn(btn, turnOffPattern) {
+    if (!btn) return null;
+    if (btn.getAttribute('data-is-muted') === 'false') return true;
+    if (btn.getAttribute('data-is-muted') === 'true') return false;
+    const label = normalizeText(`${btn.getAttribute('aria-label') || ''} ${btn.getAttribute('title') || ''}`).toLocaleLowerCase('uk-UA');
+    if (turnOffPattern.test(label)) return true; // Кнопка пропонує вимкнути -> зараз увімкнено
+    return false;
+  }
+
+  function syncQuickIslandButtons() {
+    if (!STATE.quickIslandOpen) return;
+    if (STATE.quickCamBtn) {
+      const camBtn = findCameraControlButton();
+      const camOn = isControlButtonOn(camBtn, /(вимкнути|turn off|выключить)/i);
+      STATE.quickCamBtn.textContent = camOn === null ? 'Камера' : (camOn ? 'Камера: ВКЛ' : 'Камера: ВИМК');
+      STATE.quickCamBtn.classList.toggle('on', camOn === true);
+      STATE.quickCamBtn.classList.toggle('off', camOn === false);
+    }
+    if (STATE.quickMicBtn) {
+      const micBtn = findMicControlButton();
+      const micOn = isControlButtonOn(micBtn, /(вимкнути|turn off|выключить|mute)/i);
+      STATE.quickMicBtn.textContent = micOn === null ? 'Мікрофон' : (micOn ? 'Мікрофон: ВКЛ' : 'Мікрофон: ВИМК');
+      STATE.quickMicBtn.classList.toggle('on', micOn === true);
+      STATE.quickMicBtn.classList.toggle('off', micOn === false);
+    }
+  }
+
+  function findButtonByLabel(pattern) {
+    return [...document.querySelectorAll('button,[role="button"]')].find(element => {
+      const label = normalizeText([
+        element.getAttribute('aria-label') || '',
+        element.getAttribute('title') || '',
+        element.innerText || ''
+      ].join(' ')).toLocaleLowerCase('uk-UA');
+      return pattern.test(label) && !element.disabled;
+    }) || null;
+  }
+
+  function ensureMicAndCameraOff() {
+    let clicked = false;
+    if (CONFIG.AUTO_MUTE_MIC_BEFORE_JOIN) {
+      const micOnButton = findButtonByLabel(/turn off microphone|вимкнути мікрофон|отключить микрофон|mute microphone/i);
+      if (micOnButton) {
+        micOnButton.click();
+        clicked = true;
+      }
+    }
+    if (CONFIG.AUTO_TURN_CAMERA_OFF_BEFORE_JOIN) {
+      const cameraOnButton = findButtonByLabel(/turn off camera|вимкнути камеру|отключить камеру|turn off video/i);
+      if (cameraOnButton) {
+        cameraOnButton.click();
+        clicked = true;
+      }
+    }
+    return clicked;
+  }
+
+  function ensureParticipantName() {
+    const fields = [...document.querySelectorAll('input,textarea,[contenteditable="true"]')];
+    const field = fields.find(element => {
+      const label = normalizeText(`${element.getAttribute('aria-label') || ''} ${element.getAttribute('placeholder') || ''}`).toLocaleLowerCase('uk-UA');
+      return /(your name|ім.?я|ваше имя|name)/i.test(label) && !element.disabled;
+    });
+    if (!field) return;
+    const current = normalizeText(field.value || field.textContent || '');
+    if (current === CONFIG.PARTICIPANT_NAME) return;
+    field.focus();
+    if (field.isContentEditable) {
+      field.textContent = CONFIG.PARTICIPANT_NAME;
+      field.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: CONFIG.PARTICIPANT_NAME }));
+    } else {
+      const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value')?.set;
+      if (setter) setter.call(field, CONFIG.PARTICIPANT_NAME);
+      else field.value = CONFIG.PARTICIPANT_NAME;
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      field.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+  }
+
+  function maybeJoinMeeting() {
+    if (!CONFIG.AUTO_JOIN || STATE.joinedForCurrentPage || isSchedulePaused()) return;
+    if (isInActiveCall()) {
+      STATE.joinedForCurrentPage = true;
+      return;
+    }
+    const now = NOW();
+    if (now - STATE.prejoinAttemptAt < 750) return;
+    STATE.prejoinAttemptAt = now;
+
+    ensureParticipantName();
+    if (ensureMicAndCameraOff()) {
+      setStatus('Вимикаю мікрофон і камеру…', 'waiting');
+      return;
+    }
+
+    const target = findButtonByLabel(/join now|ask to join|приєднатися|долучитися|войти|присоединиться|попросити приєднатися/i);
+    if (target) {
+      target.click();
+      STATE.joinedForCurrentPage = true;
+      setStatus('Надсилаю запит на вхід у Meet…', 'active');
+    }
+  }
+
+  function discoverMeetElements() {
+    if (!STATE.panel) buildPanel();
+    maybeOpenScheduledLesson();
+
+    if (!isInActiveCall()) {
+      maybeJoinMeeting();
+      checkLobbyTimeout();
+      pollTelegramCommands();
+      return;
+    }
+
+    maybeEnableCaptions();
+    runSelfCheckIfNeeded();
+    saveTranscriptBackup(false);
+    checkAutoLeave();
+    pollTelegramCommands();
+    syncQuickIslandButtons();
+    maybeCaptureSlideForSummary();
+    scanMeetChatLinks();
+    checkSilenceAndDisconnect();
+
+    if (STATE.captionsRoot && STATE.lastCaptionAt && (NOW() - STATE.lastCaptionAt > 30000)) {
+      const freshRoot = findCaptionsRoot();
+      if (freshRoot && freshRoot !== STATE.captionsRoot) {
+        STATE.captionsRoot = null;
+        if (STATE.captionsObserver) STATE.captionsObserver.disconnect();
+        STATE.captionsObserver = null;
+      }
+    }
+
+    const root = findCaptionsRoot();
+    if (root) {
+      attachCaptionObserver(root);
+      readCaptionSnapshot(root);
+    } else if (!STATE.captionsRoot && !STATE.captionsEnableBusy) {
+      setStatus('Субтитри не знайдено — увімкни їх у Meet', 'waiting');
+    }
+  }
+
+  function init() {
+    if (STATE.initialized) return;
+    STATE.initialized = true;
+    try {
+      buildPanel();
+    } catch (error) {
+      console.warn('[MeetMate] Panel error:', error);
+    }
+    document.addEventListener('click', event => {
+      if (!event.isTrusted || STATE.leftCallTriggered) return;
+      const targetBtn = event.target && event.target.closest ? event.target.closest('button,[role="button"]') : null;
+      if (!targetBtn || targetBtn.closest('#meet-ua-helper-host')) return;
+      const leaveBtn = findLeaveButton();
+      if (leaveBtn && targetBtn === leaveBtn && CONFIG.AUTO_SEND_LESSON_SUMMARY && CONFIG.SUMMARY_ON_LEAVE && !STATE.summarySentForCall && (STATE.lessonTranscript.length >= 1 || STATE.slideFrames.length >= 1 || document.querySelector('video'))) {
+        event.preventDefault();
+        event.stopPropagation();
+        leaveCallAndReset('🚪 Ти натиснув вихід — конспект надіслано, вийшов із Google Meet.');
+      }
+    }, true);
+
+    discoverMeetElements();
+
+    window.setInterval(() => {
+      if (STATE.captionsRoot && !STATE.captionsRoot.isConnected) {
+        STATE.captionsRoot = null;
+        if (STATE.captionsObserver) STATE.captionsObserver.disconnect();
+        STATE.captionsObserver = null;
+      }
+      discoverMeetElements();
+    }, 200);
+    setStatus('Готовий — очікую субтитри', 'waiting');
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init, { once: true });
+  } else {
+    init();
+  }
+})();
