@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      1.4.3
+// @version      1.4.4
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @run-at       document-idle
@@ -569,13 +569,56 @@
     }
   }
 
+  function latinToCyrillicPhonetic(word) {
+    return String(word || '')
+      .toLocaleLowerCase('en-US')
+      .replace(/shch/g, 'щ')
+      .replace(/zh|zzh/g, 'ж')
+      .replace(/ch/g, 'ч')
+      .replace(/sh/g, 'ш')
+      .replace(/kh/g, 'х')
+      .replace(/ts/g, 'ц')
+      .replace(/yu|iu/g, 'ю')
+      .replace(/ya|ia/g, 'я')
+      .replace(/ye|ie/g, 'є')
+      .replace(/yi/g, 'ї')
+      .replace(/i/g, 'и')
+      .replace(/y/g, 'и')
+      .replace(/a/g, 'а')
+      .replace(/b/g, 'б')
+      .replace(/c/g, 'к')
+      .replace(/d/g, 'д')
+      .replace(/e/g, 'е')
+      .replace(/f/g, 'ф')
+      .replace(/g/g, 'г')
+      .replace(/h/g, 'г')
+      .replace(/j/g, 'ж')
+      .replace(/k/g, 'к')
+      .replace(/l/g, 'л')
+      .replace(/m/g, 'м')
+      .replace(/n/g, 'н')
+      .replace(/o/g, 'о')
+      .replace(/p/g, 'п')
+      .replace(/q/g, 'к')
+      .replace(/r/g, 'р')
+      .replace(/s/g, 'с')
+      .replace(/t/g, 'т')
+      .replace(/u/g, 'у')
+      .replace(/v|w/g, 'в')
+      .replace(/x/g, 'кс')
+      .replace(/z/g, 'з');
+  }
+
   function normalizePhoneticUk(word) {
-    return normalizeText(word)
-      .toLocaleLowerCase('uk-UA')
+    let s = normalizeText(word).toLocaleLowerCase('uk-UA');
+    if (/[a-z]/i.test(s)) s = latinToCyrillicPhonetic(s);
+    return s
       .replace(/[^\p{L}]/gu, '')
+      .replace(/[ьъ]/g, '')
       .replace(/[їіиыеє]/g, 'и')
       .replace(/[оа]/g, 'о')
-      .replace(/жж|зж|дз|дж/g, 'ж')
+      .replace(/жж|зж|жз|дз|дж/g, 'ж')
+      .replace(/сч/g, 'ш')
       .replace(/([\p{L}])\1+/gu, '$1');
   }
 
@@ -649,35 +692,84 @@
   function getMatches(line) {
     const names = CONFIG.NAME_TRIGGERS.filter(term => phraseMatches(line, term));
     const source = normalizeText(line).toLocaleLowerCase('uk-UA');
-    // Автоматичний фонетичний пошук за кожним словом з поля «Ім'я в Meet» (без ручних списків!).
-    if (CONFIG.PARTICIPANT_NAME) {
-      const targetWords = normalizeText(CONFIG.PARTICIPANT_NAME)
-        .split(/\s+/)
+
+    // Універсальний фонетичний пошук за NAME_TRIGGERS ТА «Ім'я в Meet» (кирилиця + латиниця, короткі імена від 3 літер,
+    // розриви слів, обрізаний початок/кінець довгого прізвища, типові помилки автосубтитрів Google Meet).
+    const nameStopWords = new Set(['ви', 'ти', 'ми', 'он', 'на', 'не', 'ні', 'та', 'да', 'що', 'як', 'це', 'чи', 'для', 'або', 'але', 'про', 'від', 'при', 'без', 'між', 'під', 'над', 'так', 'всі', 'все', 'може']);
+    const rawTargets = [
+      ...(CONFIG.PARTICIPANT_NAME ? normalizeText(CONFIG.PARTICIPANT_NAME).split(/\s+/) : []),
+      ...(CONFIG.NAME_TRIGGERS || []).flatMap(t => normalizeText(t).replace(/\*$/g, '').split(/\s+/))
+    ];
+    const targetPhonetics = [...new Set(
+      rawTargets
+        .map(w => w.trim())
+        .filter(w => w.length >= 2 && !nameStopWords.has(w.toLocaleLowerCase('uk-UA')))
         .map(normalizePhoneticUk)
-        .filter(w => w.length >= 4);
-      const lineWords = source.split(/[^\p{L}]+/u).filter(w => w.length >= 3);
-      for (const tw of targetWords) {
-        const maxDist = tw.length >= 7 ? 2 : 1;
-        const twTail = tw.length >= 6 ? tw.slice(1) : '';
-        for (const lw of lineWords) {
-          const lp = normalizePhoneticUk(lw);
-          if (!lp) continue;
-          if (Math.abs(lp.length - tw.length) <= maxDist && levenshteinDist(lp, tw) <= maxDist) {
-            names.push(lw);
-            break;
-          }
-          // Якщо Meet «з’їв» першу літеру прізвища або додав закінчення (напр. «мозжерін» -> «ожирений»):
-          if (twTail && lp.length >= 5) {
-            const lpCore = lp.slice(0, twTail.length);
-            if (Math.abs(lpCore.length - twTail.length) <= 1 && levenshteinDist(lpCore, twTail) <= 1) {
-              names.push(lw);
-              break;
-            }
-          }
+        .filter(p => p.length >= 3)
+    )];
+
+    const lineWords = source.split(/[^\p{L}]+/u).filter(w => w.length >= 1);
+    const linePhonetics = lineWords.map(normalizePhoneticUk);
+
+    // Одиночні слова + склеєні пари (напр. «іль я» -> «іля», «моз жерін» -> «мозжерін»)
+    const candidates = [];
+    for (let idx = 0; idx < lineWords.length; idx++) {
+      const w1 = lineWords[idx];
+      const lp = linePhonetics[idx];
+      if (w1.length >= 2 && lp && lp.length >= 2) candidates.push({ raw: w1, lp, isBigram: false });
+      if (idx + 1 < lineWords.length) {
+        const w2 = lineWords[idx + 1];
+        if (w1.length <= 6 && w2.length <= 8 && !nameStopWords.has(w1) && !nameStopWords.has(w2)) {
+          const pairRaw = w1 + ' ' + w2;
+          const pairLp = normalizePhoneticUk(w1 + w2);
+          if (pairLp && pairLp.length >= 3) candidates.push({ raw: pairRaw, lp: pairLp, isBigram: true });
         }
       }
     }
+
+    for (const tw of targetPhonetics) {
+      const isShort = tw.length <= 3;
+      const maxDist = tw.length >= 7 ? 2 : (tw.length >= 4 ? 1 : 0);
+      const twTail = tw.length >= 6 ? tw.slice(1) : '';
+      let matched = false;
+
+      for (const c of candidates) {
+        const lp = c.lp;
+        if (!lp || nameStopWords.has(c.raw.toLocaleLowerCase('uk-UA'))) continue;
+
+        // 1. Точний або нечіткий збіг (для коротких імен <=3 літер — точний фонетичний, щоб «для» не спрацьовувало на «Ілля»)
+        if (isShort) {
+          if (lp === tw) { names.push(c.raw); matched = true; break; }
+          continue;
+        }
+        if (Math.abs(lp.length - tw.length) <= maxDist && levenshteinDist(lp, tw) <= maxDist) {
+          names.push(c.raw); matched = true; break;
+        }
+
+        // 2. Обрізаний початок або додане закінчення (напр. «мозжерін» -> «ожирений», «ожиреного»)
+        if (twTail && lp.length >= 5 && !c.isBigram) {
+          const lpCore = lp.slice(0, twTail.length);
+          if (Math.abs(lpCore.length - twTail.length) <= 1 && levenshteinDist(lpCore, twTail) <= 1) {
+            names.push(c.raw); matched = true; break;
+          }
+        }
+
+        // 3. Обрізаний кінець довгого прізвища (мін. 5 фонетичних літер, щоб не ловити слово «може»)
+        if (tw.length >= 6 && lp.length >= 5 && !c.isBigram) {
+          const twPrefix = tw.slice(0, lp.length);
+          if (Math.abs(twPrefix.length - lp.length) <= 1 && levenshteinDist(lp, twPrefix) <= 1) {
+            names.push(c.raw); matched = true; break;
+          }
+        }
+      }
+      if (matched) continue;
+    }
+
     const keywords = CONFIG.KEYWORD_TRIGGERS.filter(term => phraseMatches(line, term));
+    const hasKeywordRoot = label => {
+      const root = normalizeText(label).toLocaleLowerCase('uk-UA').slice(0, 5);
+      return keywords.some(k => normalizeText(k).toLocaleLowerCase('uk-UA').replace(/\*$/g, '').startsWith(root));
+    };
     // Ловимо типові розриви слів у живих субтитрах Meet (напр. «контроль на» -> «контрольна», «самостій на» -> «самостійна»).
     const splitKeywordPatterns = [
       { label: 'контрольна', re: /(?:^|[^\p{L}\p{N}])контроль\s*н[ауіоіїю][\p{L}]*(?=$|[^\p{L}\p{N}])/iu },
@@ -689,7 +781,7 @@
     ];
     for (const p of splitKeywordPatterns) {
       try {
-        if (p.re.test(source)) keywords.push(p.label);
+        if (!hasKeywordRoot(p.label) && p.re.test(source)) keywords.push(p.label);
       } catch (_) {}
     }
     const prepare = (CONFIG.PREPARE_TRIGGERS || []).filter(term => phraseMatches(line, term));
