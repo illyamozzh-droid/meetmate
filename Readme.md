@@ -1,6 +1,6 @@
 # MeetMate
 
-Розумний помічник для онлайн-уроків і зустрічей у **Google Meet** (Microsoft Edge / Chrome + Tampermonkey, працює на Windows і Android).
+Розумний помічник для онлайн-уроків і зустрічей у **Google Meet** (Microsoft Edge + Tampermonkey, працює на Windows і Android).
 
 ## Що вміє MeetMate
 - **Миттєві сповіщення в Telegram**, коли в субтитрах звучить твоє ім'я, прізвище або важливі слова (`тест`, `самостійна`, `контрольна`, `лабораторна` тощо).
@@ -14,7 +14,7 @@
 
 ## Швидке встановлення (1 хвилина)
 
-1. Встанови розширення **Tampermonkey** у Microsoft Edge або Chrome.
+1. Встанови розширення **Tampermonkey** у Microsoft Edge.
 2. Відкрий посилання для встановлення (Tampermonkey сам запропонує «Встановити»):
    [Встановити MeetMate (meetmate.user.js)](https://www.google.com/search?q=https%3A%2F%2Fraw.githubusercontent.com%2Fillyamozzh-droid%2Fmeetmate%2Fmain%2Fmeetmate.user.js)
 3. Напиши **`/start`** спільному Telegram-боту MeetMate — отримаєш **6-значний код**.
