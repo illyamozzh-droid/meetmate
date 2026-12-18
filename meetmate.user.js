@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      1.5.1
+// @version      1.5.2
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @run-at       document-idle
@@ -2469,10 +2469,16 @@
     }
     // Ім'я запускає персональну обробку та AI. Загальні навчальні слова
     // запускають лише одноразове сповіщення (без Gemini), незалежно від імені.
+    const nameRecentlyCalled = STATE.lastNameTriggerAt && (timestamp - STATE.lastNameTriggerAt < 25000);
+    const isFollowupQuestion = !matches.names.length && nameRecentlyCalled && (
+      matches.prepare.length > 0 ||
+      /\?|скільки\s+буде|виріши|розв.?яж|поясни|відповідай|відповідь/i.test(line)
+    );
     if (matches.names.length || matches.keywords.length) {
       handleTrigger(line, matches);
-    }
-    if (matches.prepare.length) {
+    } else if (isFollowupQuestion) {
+      handleTrigger(line, { ...matches, names: ['(продовження після імені)'], _followup: true });
+    } else if (matches.prepare.length) {
       startPrepareAnswer(matches.prepare.join(', '));
     }
 
@@ -3216,13 +3222,14 @@
     const URGENT_EXAM_RE = /(тест|тестик|тестуван|самостійн|самостоятельн|контрольн|лабораторн|лабораторк|діагностичн|підсумков|перевірочн|класрум|classroom|с\/р|к\/р)/i;
     const isUrgentExam = matches.keywords.some(k => URGENT_EXAM_RE.test(k));
     if (hasName) {
+      const isFollowup = Boolean(matches._followup);
       const sinceName = timestamp - STATE.lastNameTriggerAt;
-      const lineAddedNewInfo = isUrgentExam || /\?|відповідай|ти тут|зайди|зроби/i.test(line);
-      if (sinceName < 4000) return;
-      if (sinceName < 10000 && !lineAddedNewInfo && isSimilarTriggerLine(STATE.lastTriggeredNameLine, line)) return;
+      const lineAddedNewInfo = isFollowup || isUrgentExam || /\?|відповідай|ти тут|зайди|зроби|скільки/i.test(line);
+      if (!isFollowup && sinceName < 4000) return;
+      if (!isFollowup && sinceName < 10000 && !lineAddedNewInfo && isSimilarTriggerLine(STATE.lastTriggeredNameLine, line)) return;
       STATE.lastNameTriggerAt = timestamp;
       STATE.lastTriggeredNameLine = line;
-      pushDiagLog(`Тригер імені: ${matches.names.join(', ')}`);
+      pushDiagLog(isFollowup ? 'Питання після імені (автопідхоплення)' : `Тригер імені: ${matches.names.join(', ')}`);
     } else if (isUrgentExam) {
       const freshKeywords = matches.keywords.filter(k => {
         const last = STATE.keywordLastFired.get(k) || 0;
@@ -3246,6 +3253,13 @@
     STATE.lastTriggerAt = timestamp;
     STATE.lastTriggerSignature = signature;
     setStatus(`Збіг: ${[...matches.names, ...matches.keywords].join(', ')}`, 'alert');
+    if (hasName) {
+      showQuickHud({
+        sourceLabel: 'Слухаю питання…',
+        fastText: '⚡ Виклик зафіксовано — готую швидку відповідь…',
+        detailText: ''
+      });
+    }
 
     const hasPreparedContext = hasName && STATE.preparedAt && ((timestamp - STATE.preparedAt) <= CONFIG.PREPARE_WINDOW_SEC * 1000);
     const preparedReasonNote = hasPreparedContext ? STATE.preparedReason : '';
