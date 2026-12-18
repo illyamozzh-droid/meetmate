@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      1.4.6
+// @version      1.4.7
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @run-at       document-idle
@@ -343,6 +343,8 @@
     lastRollCallAt: 0,
     pendingRollCallText: '',
     pendingRollCallMsgId: 0,
+    pendingRollCallCreatedAt: 0,
+    actedRollCallMsgIds: new Set(),
     awaitingRollCallEdit: false,
     titleEl: null,
     settingsTitleEl: null,
@@ -1890,7 +1892,8 @@
       const isHome = location.pathname === '/' || location.pathname === '';
       if (!inCall && !isHome) return;
       const now = NOW();
-      const pollInterval = inCall ? CONFIG.TG_POLL_INTERVAL_MS : Math.max(CONFIG.TG_POLL_INTERVAL_MS, 8000);
+      const hasPendingButtons = Boolean(STATE.pendingRollCallText) && (NOW() - (STATE.pendingRollCallCreatedAt || 0) < 90000);
+      const pollInterval = hasPendingButtons ? 1200 : (inCall ? CONFIG.TG_POLL_INTERVAL_MS : Math.max(CONFIG.TG_POLL_INTERVAL_MS, 8000));
       if (now - STATE.lastTgPollAt < pollInterval) return;
       STATE.lastTgPollAt = now;
       STATE.tgPollingBusy = true;
@@ -1916,19 +1919,31 @@
               await handleTelegramTextCommand('/ask');
             } else if (cq.data === 'recap_now') {
               await handleTelegramTextCommand('/recap');
-            } else if (cq.data === 'rc_send' && STATE.pendingRollCallText) {
-              const p = STATE.pendingRollCallText;
-              STATE.pendingRollCallText = '';
-              STATE.awaitingRollCallEdit = false;
-              const ok = await sendDirectChatMessage(p);
-              await sendTelegram(ok ? `💬 Відправив у чат Meet:\n«${p}»` : '❌ Не вдалося знайти поле чату.');
-            } else if (cq.data === 'rc_skip') {
-              STATE.pendingRollCallText = '';
-              STATE.awaitingRollCallEdit = false;
-              await sendTelegram('🚫 Добре, нічого не відправляв у чат Meet.');
-            } else if (cq.data === 'rc_edit') {
-              STATE.awaitingRollCallEdit = true;
-              await sendTelegram('✏️ Напиши текст, який треба відправити в чат Meet (без /):');
+            } else if (cq.data === 'rc_send' || cq.data === 'rc_skip' || cq.data === 'rc_edit') {
+              const btnMsgId = Number(cq.message_id || cq.message?.message_id || 0);
+              if (btnMsgId && STATE.actedRollCallMsgIds.has(btnMsgId)) continue;
+              if (cq.data === 'rc_send') {
+                if (!STATE.pendingRollCallText) continue;
+                const p = STATE.pendingRollCallText;
+                STATE.pendingRollCallText = '';
+                STATE.pendingRollCallCreatedAt = 0;
+                STATE.awaitingRollCallEdit = false;
+                if (btnMsgId) STATE.actedRollCallMsgIds.add(btnMsgId);
+                const ok = await sendDirectChatMessage(p);
+                await sendTelegram(ok ? `💬 Відправив у чат Meet:\n«${p}»` : '❌ Не вдалося знайти поле чату.');
+              } else if (cq.data === 'rc_skip') {
+                if (!STATE.pendingRollCallText && !STATE.awaitingRollCallEdit) continue;
+                STATE.pendingRollCallText = '';
+                STATE.pendingRollCallCreatedAt = 0;
+                STATE.awaitingRollCallEdit = false;
+                if (btnMsgId) STATE.actedRollCallMsgIds.add(btnMsgId);
+                await sendTelegram('🚫 Добре, нічого не відправляв у чат Meet.');
+              } else if (cq.data === 'rc_edit') {
+                if (STATE.awaitingRollCallEdit) continue;
+                STATE.awaitingRollCallEdit = true;
+                if (btnMsgId) STATE.actedRollCallMsgIds.add(btnMsgId);
+                await sendTelegram('✏️ Напиши текст, який треба відправити в чат Meet (без /):');
+              }
             }
           }
         }
@@ -3052,6 +3067,7 @@
         if (CONFIG.SEND_AI_REPLY_TO_TELEGRAM) {
           const prettyReply = cleanReadableText(cleanReply);
           STATE.pendingRollCallText = prettyReply;
+          STATE.pendingRollCallCreatedAt = NOW();
           STATE.awaitingRollCallEdit = false;
           await sendTelegram(
             `⚡ Швидка відповідь:\n${prettyReply}`,
