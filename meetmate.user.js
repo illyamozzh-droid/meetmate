@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      1.4.9
+// @version      1.5.0
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @run-at       document-idle
@@ -2821,12 +2821,8 @@
     const input = await ensureMeetChatOpen();
     if (!input) return false;
 
-    // Реалістична затримка набору тексту: чим довший текст, тим довше «друкує» (~130 мс/символ, від 1.5 до 9 сек).
-    const baseDelay = 1300 + clean.length * 130;
-    const jitter = 0.85 + Math.random() * 0.3;
-    const typingDelayMs = Math.min(9000, Math.max(1500, Math.round(baseDelay * jitter)));
-    setStatus(`Друкую в чат (${(typingDelayMs / 1000).toFixed(1)} с)…`, 'active');
-    await SLEEP(typingDelayMs);
+    // Миттєва відправка без штучної затримки набору.
+    setStatus('Відправляю в чат…', 'active');
 
     input.focus();
     if (input.isContentEditable) {
@@ -2989,6 +2985,226 @@
     STATE.preparedPromise = promise;
   }
 
+  // =========================================================================
+  // Напівпрозора панель швидких відповідей (Quick-Answer HUD)
+  // =========================================================================
+  function getMicButtonState() {
+    const btn = findMicControlButton();
+    if (!btn) return { btn: null, muted: null };
+    const pressed = btn.getAttribute('aria-pressed');
+    const isMutedAttr = btn.getAttribute('data-is-muted');
+    const label = normalizeText(btn.getAttribute('aria-label') || btn.title || '').toLocaleLowerCase('uk-UA');
+    let muted = null;
+    if (isMutedAttr === 'true') muted = true;
+    else if (isMutedAttr === 'false') muted = false;
+    else if (/увімкнути мікрофон|включить микрофон|turn on microphone/.test(label)) muted = true;
+    else if (/вимкнути мікрофон|выключить микрофон|turn off microphone/.test(label)) muted = false;
+    else if (pressed === 'true') muted = true;
+    else if (pressed === 'false') muted = false;
+    return { btn, muted };
+  }
+
+  function updateQuickHudMicUi(hud) {
+    if (!hud) return;
+    const micBtn = hud.querySelector('#mm-hud-mic');
+    if (!micBtn) return;
+    const { btn, muted } = getMicButtonState();
+    if (!btn) {
+      micBtn.textContent = '🎙 Мікро';
+      micBtn.style.background = 'rgba(255,255,255,0.12)';
+      return;
+    }
+    if (muted === true) {
+      micBtn.textContent = '🔇 Мікро ВИМК';
+      micBtn.style.background = 'rgba(220,38,38,0.68)';
+    } else if (muted === false) {
+      micBtn.textContent = '🎙 Мікро УВІМК';
+      micBtn.style.background = 'rgba(22,163,74,0.68)';
+    } else {
+      micBtn.textContent = '🎙 Мікро';
+      micBtn.style.background = 'rgba(255,255,255,0.16)';
+    }
+  }
+
+  function ensureQuickHud() {
+    let hud = document.getElementById('meetmate-quick-hud');
+    if (hud) return hud;
+    hud = document.createElement('div');
+    hud.id = 'meetmate-quick-hud';
+    hud.style.cssText = [
+      'position:fixed',
+      'top:14px',
+      'left:14px',
+      'z-index:2147483646',
+      'width:min(390px, calc(100vw - 28px))',
+      'max-height:72vh',
+      'overflow:auto',
+      'background:rgba(15, 20, 30, 0.78)',
+      'backdrop-filter:blur(12px)',
+      '-webkit-backdrop-filter:blur(12px)',
+      'color:#f8fafc',
+      'border:1px solid rgba(255,255,255,0.22)',
+      'border-radius:14px',
+      'padding:10px 12px',
+      'box-shadow:0 12px 32px rgba(0,0,0,0.45)',
+      'font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif',
+      'font-size:13.5px',
+      'line-height:1.42',
+      'display:none'
+    ].join(';');
+
+    hud.innerHTML = [
+      '<div style="display:flex;align-items:center;gap:6px;margin-bottom:8px;">',
+      '  <div style="font-weight:700;font-size:13px;letter-spacing:0.2px;flex:1;color:#fde047;">⚡ MeetMate <span id="mm-hud-src" style="font-weight:500;font-size:11px;color:#cbd5e1;margin-left:4px;"></span></div>',
+      '  <button id="mm-hud-mic" type="button" style="border:1px solid rgba(255,255,255,0.25);background:rgba(255,255,255,0.14);color:#fff;border-radius:8px;padding:4px 8px;font-size:11.5px;font-weight:600;cursor:pointer;">🎙 Мікро</button>',
+      '  <button id="mm-hud-close" type="button" title="Закрити" style="border:1px solid rgba(255,255,255,0.25);background:rgba(255,255,255,0.12);color:#fff;border-radius:8px;padding:4px 8px;font-size:12px;font-weight:700;cursor:pointer;">✕</button>',
+      '</div>',
+      '<div id="mm-hud-fast" style="font-size:14.5px;font-weight:600;color:#ffffff;background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.12);border-radius:10px;padding:8px 10px;white-space:pre-wrap;"></div>',
+      '<div id="mm-hud-detail" style="margin-top:7px;font-size:12.5px;color:#e2e8f0;white-space:pre-wrap;display:none;"></div>',
+      '<div style="display:flex;gap:6px;margin-top:9px;">',
+      '  <button id="mm-hud-explain" type="button" style="flex:1;border:1px solid rgba(96,165,250,0.45);background:rgba(37,99,235,0.55);color:#fff;border-radius:8px;padding:6px 8px;font-size:12px;font-weight:600;cursor:pointer;">💡 Поясни</button>',
+      '  <button id="mm-hud-next" type="button" style="flex:1;border:1px solid rgba(74,222,128,0.45);background:rgba(22,163,74,0.55);color:#fff;border-radius:8px;padding:6px 8px;font-size:12px;font-weight:600;cursor:pointer;">➡️ Виріши далі</button>',
+      '</div>'
+    ].join('');
+
+    document.body.appendChild(hud);
+
+    hud.querySelector('#mm-hud-close').addEventListener('click', () => {
+      hud.style.display = 'none';
+    });
+    hud.querySelector('#mm-hud-mic').addEventListener('click', () => {
+      const { btn } = getMicButtonState();
+      if (btn) {
+        btn.click();
+        setTimeout(() => updateQuickHudMicUi(hud), 150);
+      } else {
+        setStatus('Кнопку мікрофона не знайдено', 'error');
+      }
+    });
+    hud.querySelector('#mm-hud-explain').addEventListener('click', () => {
+      runQuickHudExplain();
+    });
+    hud.querySelector('#mm-hud-next').addEventListener('click', () => {
+      runQuickHudSolveNext();
+    });
+
+    return hud;
+  }
+
+  function showQuickHud({ fastText = '', detailText = '', sourceLabel = '' } = {}) {
+    const hud = ensureQuickHud();
+    hud.style.display = 'block';
+    const srcEl = hud.querySelector('#mm-hud-src');
+    const fastEl = hud.querySelector('#mm-hud-fast');
+    const detailEl = hud.querySelector('#mm-hud-detail');
+    if (sourceLabel !== undefined && srcEl) srcEl.textContent = sourceLabel;
+    if (fastText !== '' && fastEl) fastEl.textContent = fastText;
+    if (detailText !== '') {
+      detailEl.textContent = detailText;
+      detailEl.style.display = 'block';
+    }
+    updateQuickHudMicUi(hud);
+  }
+
+  async function runQuickHudExplain() {
+    const freshContext = STATE.buffer.slice(-8).map(i => i.text).join('\n').slice(-CONFIG.MAX_CONTEXT_CHARS);
+    const frame = await Promise.resolve(capturePresentationFrame()).catch(() => null);
+    showQuickHud({
+      sourceLabel: frame ? 'Екран + субтитри' : 'Субтитри',
+      detailText: '⏳ Готую пояснення…'
+    });
+    const prompt = [
+      'Поясни простими словами, як розв’язати це завдання крок за кроком (3–5 коротких речень).',
+      frame ? 'Якщо на скріншоті є завдання, яке збігається з субтитрами — спирайся на обидва. Якщо ні — пояснюй лише за субтитрами.' : '',
+      'Контекст субтитрів:',
+      freshContext
+    ].filter(Boolean).join('\n\n');
+    const explanation = await askGemini(prompt, frame, {
+      thinkingLevel: 'low',
+      maxOutputTokens: 500,
+      timeout: 12000,
+      systemInstruction: 'Ти терплячий репетитор. Без вступів, лише зрозумілі кроки українською.'
+    });
+    if (explanation) {
+      const clean = cleanReadableText(explanation);
+      showQuickHud({ detailText: '📖 ' + clean });
+      if (CONFIG.SEND_AI_REPLY_TO_TELEGRAM) {
+        await sendTelegram(`📖 Пояснення:\n${clean}`);
+      }
+    } else {
+      showQuickHud({ detailText: 'Не вдалося отримати пояснення — спробуй ще раз.' });
+    }
+  }
+
+  async function runQuickHudSolveNext() {
+    const freshContext = STATE.buffer.slice(-8).map(i => i.text).join('\n').slice(-CONFIG.MAX_CONTEXT_CHARS);
+    const frame = await Promise.resolve(capturePresentationFrame()).catch(() => null);
+    showQuickHud({
+      sourceLabel: frame ? 'Екран + субтитри' : 'Субтитри',
+      fastText: '⚡ Вирішую наступний приклад…',
+      detailText: ''
+    });
+    const hud = ensureQuickHud();
+    const detailEl = hud.querySelector('#mm-hud-detail');
+    if (detailEl) { detailEl.textContent = ''; detailEl.style.display = 'none'; }
+
+    const fastPrompt = [
+      'Дай максимально КОРОТКУ, точну відповідь (1 речення) на наступне запитання або наступний приклад.',
+      frame ? 'Якщо трансляція екрана містить завдання, яке збігається з питанням у субтитрах — використовуй ОБИДВА. Якщо екран не збігається з субтитрами — відповідай ЛИШЕ за субтитрами.' : '',
+      'Останні субтитри:',
+      freshContext
+    ].filter(Boolean).join('\n\n');
+
+    const fastPromise = askGemini(fastPrompt, frame, {
+      thinkingLevel: 'low',
+      maxOutputTokens: 180,
+      timeout: 5500
+    });
+    const detailPromise = askGemini([
+      'Коротко поясни крок за кроком (2–4 речення), як отримати цю відповідь.',
+      freshContext
+    ].join('\n\n'), frame, {
+      thinkingLevel: 'low',
+      maxOutputTokens: 420,
+      timeout: 12000
+    });
+
+    const fastReply = await fastPromise;
+    if (fastReply) {
+      const pretty = cleanReadableText(fastReply.slice(0, CONFIG.AI_REPLY_MAX_CHARS));
+      showQuickHud({ fastText: pretty });
+      if (CONFIG.SEND_AI_REPLY_TO_TELEGRAM) {
+        STATE.replyDraftSeq = (STATE.replyDraftSeq || 0) + 1;
+        const draftId = String(STATE.replyDraftSeq);
+        STATE.replyDrafts.set(draftId, pretty);
+        STATE.pendingRollCallText = pretty;
+        STATE.pendingRollCallCreatedAt = NOW();
+        await sendTelegram(`⚡ Швидка відповідь (далі):\n${pretty}`, {
+          reply_markup: {
+            inline_keyboard: [
+              [
+                { text: '✅ Відправити', callback_data: `rc_send:${draftId}` },
+                { text: '❌ Не надсилати', callback_data: `rc_skip:${draftId}` }
+              ],
+              [{ text: '✏️ Змінити текст', callback_data: `rc_edit:${draftId}` }]
+            ]
+          }
+        });
+      }
+    } else {
+      showQuickHud({ fastText: 'Не вдалося швидко вирішити — натисни ще раз.' });
+    }
+
+    const detail = await detailPromise;
+    if (detail) {
+      const cleanDetail = cleanReadableText(detail);
+      showQuickHud({ detailText: '📖 ' + cleanDetail });
+      if (CONFIG.SEND_AI_REPLY_TO_TELEGRAM) {
+        await sendTelegram(`📖 Детальніше:\n${cleanDetail}`);
+      }
+    }
+  }
+
   async function handleTrigger(line, matches) {
     const timestamp = NOW();
     const eventTimestamp = timestamp;
@@ -3099,6 +3315,17 @@
         freshContext
       ].join('\n\n');
 
+      showQuickHud({
+        sourceLabel: screenFrame ? 'Екран + субтитри' : 'Субтитри',
+        fastText: '⚡ Готую швидку відповідь…',
+        detailText: ''
+      });
+      const _hudElInit = document.getElementById('meetmate-quick-hud');
+      if (_hudElInit) {
+        const _d = _hudElInit.querySelector('#mm-hud-detail');
+        if (_d) { _d.textContent = ''; _d.style.display = 'none'; }
+      }
+
       const fastSourcePromise = claimedPreparedReply
         ? Promise.resolve(claimedPreparedReply)
         : (claimedPreparedPromise
@@ -3109,13 +3336,14 @@
               }))
             : askGemini(fastPrompt, screenFrame, {
                 thinkingLevel: 'low',
-                maxOutputTokens: 240,
-                timeout: 6000
+                maxOutputTokens: 200,
+                timeout: 5500
               }));
 
       const fastTask = fastSourcePromise.then(async reply => {
         if (!reply || NOW() - eventTimestamp > 45000) return; // Не надсилати відповіді на застарілі фрази.
         const cleanReply = reply.slice(0, CONFIG.AI_REPLY_MAX_CHARS);
+        showQuickHud({ fastText: cleanReadableText(cleanReply) });
         if (CONFIG.SEND_AI_REPLY_TO_TELEGRAM) {
           const prettyReply = cleanReadableText(cleanReply);
           STATE.replyDraftSeq = (STATE.replyDraftSeq || 0) + 1;
@@ -3171,7 +3399,9 @@
           ].join(' ')
         }).then(async detailed => {
           if (!detailed || NOW() - eventTimestamp > 60000) return;
-          await sendTelegram(`📖 Детальніше (простими словами):\n${cleanReadableText(detailed).slice(0, 1800)}`);
+          const _cleanDet = cleanReadableText(detailed).slice(0, 1800);
+          showQuickHud({ detailText: '📖 ' + _cleanDet });
+          await sendTelegram(`📖 Детальніше (простими словами):\n${_cleanDet}`);
         });
         tasks.push(detailedTask);
       }
