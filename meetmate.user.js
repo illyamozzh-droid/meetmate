@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      1.4.7
+// @version      1.4.9
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @run-at       document-idle
@@ -345,6 +345,8 @@
     pendingRollCallMsgId: 0,
     pendingRollCallCreatedAt: 0,
     actedRollCallMsgIds: new Set(),
+    replyDraftSeq: 0,
+    replyDrafts: new Map(),
     awaitingRollCallEdit: false,
     titleEl: null,
     settingsTitleEl: null,
@@ -787,7 +789,32 @@
       } catch (_) {}
     }
     const prepare = (CONFIG.PREPARE_TRIGGERS || []).filter(term => phraseMatches(line, term));
-    return { names: [...new Set(names)], keywords: [...new Set(keywords)], prepare: [...new Set(prepare)] };
+    // Контекстний перехоплювач обрізаного короткого імені (напр. Meet пише «ля» замість «Ілля» поруч із командою/тестом)
+    const hasCallCue = /\?|ти тут|відповідай|відповіст|зайди|зроби|тест|контрольн|самостійн|класрум|classroom|скільки|може/i.test(source);
+    if (!names.length && hasCallCue) {
+      for (const tw of targetPhonetics) {
+        if (tw.length === 3 && lineWords.some(w => {
+          const lp = normalizePhoneticUk(w);
+          return lp.length === 2 && lp === tw.slice(1);
+        })) {
+          names.push(lineWords.find(w => normalizePhoneticUk(w) === tw.slice(1)) || tw.slice(1));
+          break;
+        }
+      }
+    }
+
+    const dedupCI = arr => {
+      const seen = new Set();
+      const out = [];
+      for (const item of arr) {
+        const k = String(item || '').toLocaleLowerCase('uk-UA').trim();
+        if (!k || seen.has(k)) continue;
+        seen.add(k);
+        out.push(item);
+      }
+      return out;
+    };
+    return { names: dedupCI(names), keywords: dedupCI(keywords), prepare: dedupCI(prepare) };
   }
 
   function setStatus(message, kind = 'waiting') {
@@ -1900,48 +1927,62 @@
       try {
         const data = await cloudPost('/api/poll', {}, 10000);
         const events = Array.isArray(data.events) ? data.events : [];
+        const runBg = fn => Promise.resolve().then(fn).catch(err => console.warn('[MeetMate] BG task:', err));
+        const isSlowCmd = txt => /^\/(?:конспект|summary|recap|що\s+було|ask|питання|hw|дз)(?:\s|$)/i.test(String(txt || '').trim());
         for (const ev of events) {
           if (ev.type === 'message' && typeof ev.text === 'string') {
-            await handleTelegramTextCommand(ev.text);
-            if (STATE.leftCallTriggered) return;
+            const msgText = ev.text;
+            if (isSlowCmd(msgText)) {
+              runBg(() => handleTelegramTextCommand(msgText));
+            } else {
+              await handleTelegramTextCommand(msgText);
+              if (STATE.leftCallTriggered) return;
+            }
           } else if (ev.type === 'callback_query') {
             const cq = ev;
             if (cq.data === 'leave_call' || cq.data === 'leave_call_now') {
               await leaveCallAndReset('🚪 Вийшов із Google Meet за кнопкою в Telegram.');
               return;
             } else if (cq.data === 'toggle_hand') {
-              await handleTelegramTextCommand('/рука');
+              runBg(() => handleTelegramTextCommand('/рука'));
             } else if (cq.data === 'open_chat') {
-              await handleTelegramTextCommand('/openchat');
+              runBg(() => handleTelegramTextCommand('/openchat'));
             } else if (cq.data === 'summary_now') {
-              await handleTelegramTextCommand('/конспект');
+              runBg(() => handleTelegramTextCommand('/конспект'));
             } else if (cq.data === 'ask_screen') {
-              await handleTelegramTextCommand('/ask');
+              runBg(() => handleTelegramTextCommand('/ask'));
             } else if (cq.data === 'recap_now') {
-              await handleTelegramTextCommand('/recap');
-            } else if (cq.data === 'rc_send' || cq.data === 'rc_skip' || cq.data === 'rc_edit') {
-              const btnMsgId = Number(cq.message_id || cq.message?.message_id || 0);
-              if (btnMsgId && STATE.actedRollCallMsgIds.has(btnMsgId)) continue;
-              if (cq.data === 'rc_send') {
-                if (!STATE.pendingRollCallText) continue;
-                const p = STATE.pendingRollCallText;
+              runBg(() => handleTelegramTextCommand('/recap'));
+            } else if (typeof cq.data === 'string' && /^(rc_send|rc_skip|rc_edit)(?::(\d+))?$/.test(cq.data)) {
+              const m = cq.data.match(/^(rc_send|rc_skip|rc_edit)(?::(\d+))?$/);
+              const action = m[1];
+              const draftId = m[2] || '';
+              const btnKey = draftId ? `d:${draftId}` : Number(cq.message_id || cq.message?.message_id || 0);
+              if (btnKey && STATE.actedRollCallMsgIds.has(btnKey)) continue;
+              if (action === 'rc_send') {
+                const p = (draftId && STATE.replyDrafts.get(draftId)) || STATE.pendingRollCallText;
+                if (!p) continue;
+                if (draftId) STATE.replyDrafts.delete(draftId);
                 STATE.pendingRollCallText = '';
                 STATE.pendingRollCallCreatedAt = 0;
                 STATE.awaitingRollCallEdit = false;
-                if (btnMsgId) STATE.actedRollCallMsgIds.add(btnMsgId);
+                if (btnKey) STATE.actedRollCallMsgIds.add(btnKey);
                 const ok = await sendDirectChatMessage(p);
                 await sendTelegram(ok ? `💬 Відправив у чат Meet:\n«${p}»` : '❌ Не вдалося знайти поле чату.');
-              } else if (cq.data === 'rc_skip') {
-                if (!STATE.pendingRollCallText && !STATE.awaitingRollCallEdit) continue;
+              } else if (action === 'rc_skip') {
+                if (draftId && !STATE.replyDrafts.has(draftId)) continue;
+                if (!draftId && !STATE.pendingRollCallText && !STATE.awaitingRollCallEdit) continue;
+                if (draftId) STATE.replyDrafts.delete(draftId);
                 STATE.pendingRollCallText = '';
                 STATE.pendingRollCallCreatedAt = 0;
                 STATE.awaitingRollCallEdit = false;
-                if (btnMsgId) STATE.actedRollCallMsgIds.add(btnMsgId);
+                if (btnKey) STATE.actedRollCallMsgIds.add(btnKey);
                 await sendTelegram('🚫 Добре, нічого не відправляв у чат Meet.');
-              } else if (cq.data === 'rc_edit') {
-                if (STATE.awaitingRollCallEdit) continue;
+              } else if (action === 'rc_edit') {
+                if (draftId && !STATE.replyDrafts.has(draftId)) continue;
                 STATE.awaitingRollCallEdit = true;
-                if (btnMsgId) STATE.actedRollCallMsgIds.add(btnMsgId);
+                if (draftId) STATE.replyDrafts.delete(draftId);
+                if (btnKey) STATE.actedRollCallMsgIds.add(btnKey);
                 await sendTelegram('✏️ Напиши текст, який треба відправити в чат Meet (без /):');
               }
             }
@@ -2812,8 +2853,18 @@
     if (!lines.length) return false;
 
     const currentLine = normalizeText(lines[lines.length - 1] || '').toLocaleLowerCase('uk-UA');
+    if (!currentLine) return false;
+
+    // Пряма перевірка присутності («Ілля, ти тут?», «ля тут?», «на місці?», «ти є?»):
+    // одразу піднімаємо руку на 30 с і питаємо в Telegram, чи писати в чат.
+    const realTaskRe = /(скільки|задач|приклад|рівнян|доs+дошк|поясни|прочитай|перепиши|виріши|розв.?яж|тест|контрольн|самостійн|лабораторн|практичн|класрум|classroom|всеосвіт)/i;
+    const directAttendanceCheck = /(ти\s+тут|ти\s+є|ты\s+тут|ты\s+здесь|на\s+місці|на\s+месте|присутн(?:ій|я|і|ий)?|є\s+тут|тут\?|є\?|ти\s+на\s+зв['’]?язку|мене\s+чуєш|чуєш\s+мене)/i.test(currentLine);
+    if (directAttendanceCheck && currentLine.length <= 70 && !realTaskRe.test(currentLine)) {
+      return true;
+    }
+
     // Поточна репліка з твоїм ім'ям має бути короткою (як виклик за списком), без довгих пояснень чи звернень.
-    if (!currentLine || currentLine.length > 42) return false;
+    if (currentLine.length > 42) return false;
 
     const recentThree = normalizeText(lines.slice(-3).join(' ')).toLocaleLowerCase('uk-UA');
     if (ROLLCALL_TASK_OR_QUESTION_RE.test(recentThree)) return false;
@@ -2840,12 +2891,13 @@
       return;
     }
 
-    // Чекаємо 2.5 с: якщо вчитель договорив питання/завдання після імені — скасовуємо перекличку.
-    setStatus('Схоже на перекличку — перевіряю 2.5 с…', 'waiting');
-    await SLEEP(2500);
+    const isDirectHere = /(ти\s+тут|ти\s+є|ты\s+тут|на\s+місці|на\s+месте|присутн(?:ій|я|і|ий)?|тут\?|є\?)/i.test(line || '');
+    const realTaskOnlyRe = /(скільки|задач|приклад|рівнян|до\s+дошк|поясни|прочитай|перепиши|виріши|розв.?яж|тест|контрольн|самостійн|лабораторн|практичн|класрум|classroom|всеосвіт)/i;
+    setStatus(isDirectHere ? 'Перекличка — піднімаю руку…' : 'Схоже на перекличку — перевіряю…', 'waiting');
+    await SLEEP(isDirectHere ? 600 : 1800);
     const freshLines = STATE.buffer.slice(-4).map(item => item.text);
     const freshTail = normalizeText(freshLines.join(' ')).toLocaleLowerCase('uk-UA');
-    if (ROLLCALL_TASK_OR_QUESTION_RE.test(freshTail)) {
+    if (isDirectHere ? realTaskOnlyRe.test(freshTail) : ROLLCALL_TASK_OR_QUESTION_RE.test(freshTail)) {
       setStatus('Перекличку скасовано — це запитання', 'alert');
       await sendTelegram(`🔔 Назвали твоє ім'я (перекличку скасовано, схоже на запитання):\n${freshLines.join('\n') || line}`);
       return;
@@ -3066,6 +3118,13 @@
         const cleanReply = reply.slice(0, CONFIG.AI_REPLY_MAX_CHARS);
         if (CONFIG.SEND_AI_REPLY_TO_TELEGRAM) {
           const prettyReply = cleanReadableText(cleanReply);
+          STATE.replyDraftSeq = (STATE.replyDraftSeq || 0) + 1;
+          const draftId = String(STATE.replyDraftSeq);
+          STATE.replyDrafts.set(draftId, prettyReply);
+          if (STATE.replyDrafts.size > 30) {
+            const oldestDraft = STATE.replyDrafts.keys().next().value;
+            if (oldestDraft !== undefined) STATE.replyDrafts.delete(oldestDraft);
+          }
           STATE.pendingRollCallText = prettyReply;
           STATE.pendingRollCallCreatedAt = NOW();
           STATE.awaitingRollCallEdit = false;
@@ -3075,9 +3134,11 @@
               reply_markup: {
                 inline_keyboard: [
                   [
-                    { text: '✅ Відправити', callback_data: 'rc_send' },
-                    { text: '✏️ Змінити', callback_data: 'rc_edit' },
-                    { text: '❌ Не надсилати', callback_data: 'rc_skip' }
+                    { text: '✅ Відправити', callback_data: `rc_send:${draftId}` },
+                    { text: '❌ Не надсилати', callback_data: `rc_skip:${draftId}` }
+                  ],
+                  [
+                    { text: '✏️ Змінити текст', callback_data: `rc_edit:${draftId}` }
                   ]
                 ]
               }
