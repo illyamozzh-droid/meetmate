@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      1.5.0
+// @version      1.5.1
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @run-at       document-idle
@@ -2296,11 +2296,12 @@
           prompt: String(input || '').slice(0, options.maxPromptChars || 20000),
           images: imgs,
           options: {
+            fast: Boolean(options.fast || options.thinkingLevel === 'low' && (options.maxOutputTokens || 512) <= 260),
             thinkingLevel: options.thinkingLevel || 'low',
             maxOutputTokens: options.maxOutputTokens || 512,
             systemInstruction: options.systemInstruction || ''
           }
-        }, Math.max(options.timeout || 15000, 22000));
+        }, options.fast ? Math.min(options.timeout || 8000, 10000) : Math.max(options.timeout || 15000, 18000));
         return String(res.text || '').trim();
       } catch (err) {
         console.warn('[MeetMate] Cloud AI:', err);
