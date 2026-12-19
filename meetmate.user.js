@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      1.6.2
+// @version      1.6.5
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @run-at       document-idle
@@ -911,11 +911,15 @@
     quickToggleBtn.id = 'quick-toggle';
     quickToggleBtn.textContent = 'Пульт';
 
+    const simTestBtn = document.createElement('button');
+    simTestBtn.textContent = '🧪 Тест';
+    simTestBtn.title = 'Тихий симулятор фраз без мікрофона';
+    simTestBtn.addEventListener('click', () => openSilentSimulator());
     const clearBtn = document.createElement('button');
     clearBtn.id = 'clear';
     clearBtn.textContent = 'Очистити';
 
-    buttons.append(tgBtn, aiBtn, summaryBtn, quickToggleBtn, clearBtn);
+    buttons.append(tgBtn, aiBtn, summaryBtn, quickToggleBtn, simTestBtn, clearBtn);
 
     const small = document.createElement('div');
     small.className = 'small';
@@ -3306,6 +3310,224 @@
     return hud;
   }
 
+  // =========================================================================
+  // Тихий симулятор субтитрів (перевірка ВСЬОГО конвеєра БЕЗ мікрофона!)
+  // =========================================================================
+  async function runFullLiveSelfTest(statusEl) {
+    const out = [];
+    let pass = 0, fail = 0, warn = 0;
+    const rec = (ok, label, detail = '', isWarn = false) => {
+      const tag = ok ? '✅ PASS' : (isWarn ? '⚠️ WARN' : '❌ FAIL');
+      if (ok) pass++; else if (isWarn) warn++; else fail++;
+      out.push(`${tag} ${label}${detail ? ' — ' + detail : ''}`);
+      if (statusEl) statusEl.textContent = `Перевіряю… PASS:${pass} FAIL:${fail} WARN:${warn}`;
+    };
+
+    try {
+      // 1. Стан сторінки Meet / DOM
+      const inCall = isInActiveCall();
+      rec(inCall, '1. Дзвінок Meet', inCall ? 'активний' : 'поза дзвінком (очікувано, якщо тест на головній)', !inCall);
+      rec(Boolean(findMicControlButton()), '2. Кнопка мікрофона', findMicControlButton() ? 'знайдено' : 'немає на екрані', !inCall);
+      rec(Boolean(findCameraControlButton()), '3. Кнопка камери', findCameraControlButton() ? 'знайдено' : 'немає на екрані', !inCall);
+      rec(Boolean(findCaptionsButton()), '4. Кнопка субтитрів', findCaptionsButton() ? 'знайдено' : 'немає на екрані', !inCall);
+      rec(Boolean(STATE.captionsRoot), '5. Контейнер субтитрів', STATE.captionsRoot ? 'підключено' : 'ще не знайдено', !inCall);
+
+      // 2. Trusted-Types безпечний HUD
+      try {
+        showQuickHud({ sourceLabel: 'Самотест', fastText: '✅ HUD працює (без innerHTML)', detailText: '' });
+        const hudEl = document.getElementById('meetmate-quick-hud');
+        rec(Boolean(hudEl && hudEl.style.display === 'block'), '6. Панель Quick-Answer HUD', 'відкрито чисто');
+        setTimeout(() => { if (hudEl) hudEl.style.display = 'none'; }, 1800);
+      } catch (e) {
+        rec(false, '6. Панель Quick-Answer HUD', String(e.message || e));
+      }
+
+      // 3. Фонетика та анти-хибні спрацювання
+      const m1 = getMatches('Ілля відповідай');
+      const m2 = getMatches('можерин ти тут');
+      const m3 = getMatches('ля відповідай');
+      const fp1 = getMatches('це завдання для всіх');
+      const fp2 = getMatches('може це буде завтра');
+      const fp3 = getMatches('співаємо ноту ля разом');
+      rec(
+        m1.names.length > 0 && m2.names.length > 0 && m3.names.length > 0 && !fp1.names.length && !fp2.names.length && !fp3.names.length,
+        '7. Фонетика + захист від хибних',
+        `hit=${m1.names.length}/${m2.names.length}/${m3.names.length}, fp=${fp1.names.length + fp2.names.length + fp3.names.length}`
+      );
+
+      // 4. Фільтр шуму UI Meet
+      const nOk = isMeetUiNoiseLine('Організатор зустрічі') &&
+        isMeetUiNoiseLine('Ще немає повідомлень чату') &&
+        isMeetUiNoiseLine('Ilya Mozzherin') &&
+        !isMeetUiNoiseLine('Ілля Мозжерін відповідай');
+      rec(nOk, '8. Фільтр шуму панелі Meet', nOk ? 'чисто' : 'помилка фільтра');
+
+      // 5. Перекличка
+      const rcOk = isRollCallContext({ names: ['Ілля'] }, ['Ілля, ти тут?']) &&
+        !isRollCallContext({ names: ['Ілля'] }, ['Ілля, скільки буде 2 * 3?']);
+      rec(rcOk, '9. Перекличка («ти тут?»)', rcOk ? 'OK' : 'помилка');
+
+      // 6. Ключові слова та анти-дубль
+      const k1 = getMatches('сьогодні контроль на робота').keywords;
+      const k2 = getMatches('самостійна робота').keywords;
+      const k3 = getMatches('зайди в classroom зроби тест').keywords;
+      rec(k1.length > 0 && k2.length === 1 && k3.length >= 2, '10. Ключові слова + розриви', `к/р=${k1.length}, с/р=${k2.length}, cls+test=${k3.length}`);
+
+      // 7. Анти-спам і очищення
+      const spOk = isSimilarTriggerLine('тест скільки буде два', 'тест скільки буде два помножити') &&
+        !isSimilarTriggerLine('контрольна з математики', 'доброго ранку відкрийте зошити');
+      const cl = cleanReadableText('**Відповідь:** \frac{6}{3} = 2');
+      rec(spOk && !cl.includes('**'), '11. Анти-спам + очищення тексту', `spam=${spOk}`);
+
+      // 8. Гарячі клавіші
+      const hk = CONFIG.HOTKEYS || {};
+      rec(Boolean(hk.hud && hk.mic && hk.chat && hk.hand), '12. Гарячі клавіші', `HUD=${hk.hud} MIC=${hk.mic}`);
+
+      // 9. Cloud /health + безпека
+      if (isCloudMode()) {
+        const t0 = performance.now();
+        try {
+          const r = await gmRequest({ method: 'GET', url: `${CONFIG.CLOUD_URL.replace(/\/+$/, '')}/health`, timeout: 8000 });
+          const ms = Math.round(performance.now() - t0);
+          const d = JSON.parse(r.responseText || '{}');
+          rec(Boolean(d.ok), '13. Worker /health', `${ms} мс | sec=${d.security || 'old'} | ${JSON.stringify(d.providers || {})}`);
+        } catch (e) {
+          rec(false, '13. Worker /health', String(e.message || e));
+        }
+      } else {
+        rec(false, '13. Worker /health', 'Cloud Mode не підключено', true);
+      }
+
+      // 10. Живий бенчмарк ШІ (fast-path + телеметрія)
+      if (CONFIG.SEND_TO_GEMINI && (isCloudMode() || hasAnyAiAccess())) {
+        const t0 = performance.now();
+        const ans = await askGemini('Скільки буде 2 * 3? Відповідай 1 коротким реченням.', null, {
+          fast: true,
+          thinkingLevel: 'low',
+          maxOutputTokens: 60,
+          timeout: 8000
+        });
+        const ms = Math.round(performance.now() - t0);
+        const tag = formatAiDebugTag() || '?';
+        rec(Boolean(ans), '14. Живий ШІ (fast-path)', ans ? `${ms} мс | ${tag} | «${cleanReadableText(ans).slice(0, 45)}»` : 'порожня відповідь / таймаут');
+      } else {
+        rec(false, '14. Живий ШІ', 'немає доступу до ШІ', true);
+      }
+
+      // 11. Відправка звіту в Telegram
+      const report = [
+        `🧪 Повна автоперевірка ${CONFIG.APP_NAME || 'MeetMate'} (v1.6.5)`,
+        `Підсумок: ✅ ${pass} | ❌ ${fail} | ⚠️ ${warn}`,
+        '',
+        ...out
+      ].join('\n');
+
+      const tgOk = await sendTelegram(report);
+      if (statusEl) {
+        statusEl.textContent = tgOk
+          ? `Готово! ✅ ${pass} | ❌ ${fail} | ⚠️ ${warn} — повний звіт надіслано в Telegram.`
+          : `Готово (✅ ${pass} | ❌ ${fail} | ⚠️ ${warn}), але Telegram не відповів.`;
+      }
+      setStatus(`Автотест: ${pass} OK / ${fail} FAIL`, fail ? 'alert' : 'active');
+    } catch (err) {
+      if (statusEl) statusEl.textContent = 'Помилка тесту: ' + (err.message || err);
+    }
+  }
+
+  function openSilentSimulator() {
+    let modal = document.getElementById('meetmate-sim-modal');
+    if (modal) {
+      modal.style.display = 'flex';
+      const inp = modal.querySelector('#mm-sim-input');
+      if (inp) inp.focus();
+      return;
+    }
+    modal = document.createElement('div');
+    modal.id = 'meetmate-sim-modal';
+    modal.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:rgba(0,0,0,0.55);display:flex;align-items:center;justify-content:center;padding:16px;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;';
+
+    const card = document.createElement('div');
+    card.style.cssText = 'width:min(440px,100%);background:#0f172a;color:#f8fafc;border:1px solid rgba(255,255,255,0.2);border-radius:14px;padding:14px;box-shadow:0 16px 40px rgba(0,0,0,0.5);';
+
+    const head = document.createElement('div');
+    head.style.cssText = 'display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;';
+    const title = document.createElement('div');
+    title.style.cssText = 'font-weight:700;font-size:14px;color:#fde047;';
+    title.textContent = '🧪 Тихий симулятор (без мікрофона)';
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.textContent = '✕';
+    closeBtn.style.cssText = 'border:1px solid rgba(255,255,255,0.2);background:rgba(255,255,255,0.1);color:#fff;border-radius:8px;padding:3px 8px;cursor:pointer;font-weight:700;';
+    closeBtn.addEventListener('click', () => { modal.style.display = 'none'; });
+    head.append(title, closeBtn);
+
+    const hint = document.createElement('div');
+    hint.style.cssText = 'font-size:12px;color:#94a3b8;margin-bottom:8px;';
+    hint.textContent = 'Введи будь-яку фразу або натисни повну автоперевірку (14 тестів → звіт у Telegram).';
+
+    const input = document.createElement('input');
+    input.id = 'mm-sim-input';
+    input.type = 'text';
+    input.placeholder = 'Напр.: Ілля, скільки буде 2 * 3?';
+    input.style.cssText = 'width:100%;box-sizing:border-box;padding:9px 10px;border-radius:10px;border:1px solid #334155;background:#1e293b;color:#fff;font-size:13.5px;margin-bottom:8px;';
+
+    const presetsWrap = document.createElement('div');
+    presetsWrap.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;';
+    const presets = [
+      'Ілля, ти тут?',
+      'можерин, скільки буде 2 * 3?',
+      'Відповідай, скільки буде корінь з 9?',
+      'Сьогодні контрольна робота в classroom',
+      'ля відповідай'
+    ];
+    const runPhrase = phrase => {
+      const clean = normalizeText(phrase);
+      if (!clean) return;
+      input.value = clean;
+      modal.style.display = 'none';
+      STATE.processedCaptionKeys.delete(clean.toLocaleLowerCase('uk-UA'));
+      STATE.recentLines.delete(clean.toLocaleLowerCase('uk-UA'));
+      pushDiagLog(`SIM: ${clean.slice(0, 60)}`);
+      addCaptionLine(clean);
+    };
+    for (const p of presets) {
+      const pb = document.createElement('button');
+      pb.type = 'button';
+      pb.textContent = p;
+      pb.style.cssText = 'border:1px solid #334155;background:#1e293b;color:#e2e8f0;border-radius:8px;padding:4px 8px;font-size:11.5px;cursor:pointer;';
+      pb.addEventListener('click', () => runPhrase(p));
+      presetsWrap.appendChild(pb);
+    }
+
+    const sendBtn = document.createElement('button');
+    sendBtn.type = 'button';
+    sendBtn.textContent = '▶ Прогнати фразу';
+    sendBtn.style.cssText = 'width:100%;border:0;background:#22c55e;color:#052e16;border-radius:10px;padding:9px;font-weight:800;font-size:13.5px;cursor:pointer;';
+    sendBtn.addEventListener('click', () => runPhrase(input.value));
+    input.addEventListener('keydown', ev => {
+      if (ev.key === 'Enter') runPhrase(input.value);
+      if (ev.key === 'Escape') modal.style.display = 'none';
+    });
+
+    const fullBtn = document.createElement('button');
+    fullBtn.type = 'button';
+    fullBtn.textContent = '🚀 Повна автоперевірка ВСЬОГО → в Telegram';
+    fullBtn.style.cssText = 'width:100%;margin-top:8px;border:0;background:#3b82f6;color:#fff;border-radius:10px;padding:9px;font-weight:800;font-size:13px;cursor:pointer;';
+    const testStatus = document.createElement('div');
+    testStatus.style.cssText = 'margin-top:6px;font-size:11.5px;color:#cbd5e1;white-space:pre-wrap;';
+    fullBtn.addEventListener('click', () => {
+      fullBtn.disabled = true;
+      testStatus.textContent = 'Запускаю всі 14 перевірок…';
+      runFullLiveSelfTest(testStatus).finally(() => { fullBtn.disabled = false; });
+    });
+
+    card.append(head, hint, input, presetsWrap, sendBtn, fullBtn, testStatus);
+    modal.appendChild(card);
+    modal.addEventListener('click', ev => { if (ev.target === modal) modal.style.display = 'none'; });
+    document.body.appendChild(modal);
+    input.focus();
+  }
+
   function showQuickHud({ fastText = '', detailText = '', sourceLabel = '' } = {}) {
     try {
       const hud = ensureQuickHud();
@@ -3682,13 +3904,15 @@
   }
 
   function findLeaveButton() {
-    return findButtonByLabel(/leave call|залишити дзвінок|залишити зустріч|залишити виклик|вийти з дзвінка|завершити виклик|завершити дзвінок|покинуть встречу|завершить звонок/i);
+    return findButtonByLabel(/leave call|залишити дзвінок|залишити зустріч|залишити виклик|вийти з дзвінка|вийти з зустрічі|завершити виклик|завершити дзвінок|покинуть встречу|покинуть видеовстречу|покинуть звонок|выйти из встречи|выйти из звонка|завершить видеовстречу|завершить звонок|завершить вызов|отключиться/i);
   }
 
   function isInActiveCall() {
     if (findLeaveButton()) return true;
-    // Додаткова перевірка: кнопки підняття руки чи субтитрів бувають лише всередині дзвінка.
-    return !!findButtonByLabel(/підняти руку|raise hand|увімкнути субтитри|субтитри|captions/i);
+    if (STATE.captionsRoot && document.body.contains(STATE.captionsRoot)) return true;
+    if (document.querySelector('[data-participant-id]')) return true;
+    // Додаткова перевірка (UK / RU / EN): кнопки руки чи субтитрів бувають лише всередині дзвінка.
+    return !!findButtonByLabel(/підняти руку|опустити руку|поднять руку|опустить руку|raise hand|lower hand|увімкнути субтитри|вимкнути субтитри|включить субтитры|выключить субтитры|субтитри|субтитры|captions/i);
   }
 
   function findCaptionsButton() {
@@ -4158,9 +4382,12 @@
     if (!CONFIG.AUTO_JOIN || isSchedulePaused() || isInActiveCall() || STATE.lobbyTimeoutHandled) return;
     if (!/^\/[a-z]{3}-[a-z]{4}-[a-z]{3}/i.test(location.pathname)) return;
     const bodyText = normalizeText(document.body ? document.body.innerText : '').toLocaleLowerCase('uk-UA');
-    const inLobby = STATE.joinedForCurrentPage ||
-      /(зачекайте, скоро вас приєднають|попросили приєднатися|asking to join|you'll join the call when someone lets you in|ожидание организатора)/i.test(bodyText);
-    if (!inLobby) return;
+    // Тільки якщо текст реального лобі дійсно видно на екрані прямо зараз (НІКОЛИ не викидаємо з активного уроку!).
+    const inLobbyText = /(зачекайте, скоро вас приєднають|попросили приєднатися|asking to join|you'll join the call when someone lets you in|ожидание организатора|скоро вас впустят|подождите, скоро вас подключат)/i.test(bodyText);
+    if (!inLobbyText || document.querySelector('[data-participant-id]') || findLeaveButton()) {
+      STATE.lobbyEnteredAt = 0;
+      return;
+    }
     if (!STATE.lobbyEnteredAt) {
       STATE.lobbyEnteredAt = NOW();
       return;
@@ -4328,12 +4555,24 @@
     if (!STATE.panel) buildPanel();
     maybeOpenScheduledLesson();
 
+    // Автоматично підтверджуємо вікно «Эта видеовстреча записывается / Ця відеозустріч записується»
+    const recDialogs = [...document.querySelectorAll('[role="dialog"], [role="alertdialog"]')];
+    for (const dlg of recDialogs) {
+      const dTxt = (dlg.innerText || '').toLocaleLowerCase('uk-UA');
+      if (/(записывается|записується|being recorded)/i.test(dTxt)) {
+        const okBtn = [...dlg.querySelectorAll('button')].find(b => /^(присоединиться|приєднатися|join|ок|ok|зрозуміло|понятно)$/i.test((b.innerText || '').trim()));
+        if (okBtn) okBtn.click();
+      }
+    }
+
     if (!isInActiveCall()) {
       maybeJoinMeeting();
       checkLobbyTimeout();
       pollTelegramCommands();
       return;
     }
+    STATE.lobbyEnteredAt = 0;
+    STATE.lobbyTimeoutHandled = false;
 
     maybeEnableCaptions();
     runSelfCheckIfNeeded();
