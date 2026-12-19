@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      1.6.8
+// @version      1.6.9
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @run-at       document-idle
@@ -27,7 +27,7 @@
   const CONFIG = {
     APP_NAME: 'MeetMate',
     SHOW_AI_DEBUG: true,           // Тимчасова позначка: яка модель відповіла і за скільки сек
-    HOTKEYS: { hud: 'Ctrl+Shift+Q', mic: 'Ctrl+Shift+M', chat: 'Ctrl+Shift+C', hand: 'Ctrl+Shift+H' },          // Назва скрипта (можна змінити в Налаштуваннях)
+    HOTKEYS: { hud: 'Ctrl+Shift+Q', explain: 'Ctrl+Shift+E', mic: 'Ctrl+Shift+M', cam: 'Ctrl+Shift+V', chat: 'Ctrl+Shift+C', hand: 'Ctrl+Shift+H', captions: 'Ctrl+Shift+S', summary: 'Ctrl+Shift+K', sim: 'Ctrl+Shift+T', leave: 'Ctrl+Shift+L' },          // Назва скрипта (можна змінити в Налаштуваннях)
     // Cloud Mode (необов'язково): один сервер Cloudflare Worker замість ручних BOT_TOKEN/CHAT_ID/API-ключів.
     CLOUD_URL: 'https://meetmate-relay.illyamozzh.workers.dev', // Готовий сервер (однокласникам потрібен лише 6-значний код)
     CLOUD_TOKEN: '',               // Заповнюється автоматично після введення 6-значного коду від бота
@@ -1056,9 +1056,15 @@
     hkBody.style.cssText = 'display:flex;flex-direction:column;gap:6px;margin-top:8px;';
     const hkDefs = [
       ['hud', 'Вікно швидкої відповіді (HUD)'],
+      ['explain', 'Пояснити поточне завдання'],
       ['mic', 'Мікрофон увімк./вимк.'],
+      ['cam', 'Камера увімк./вимк.'],
       ['chat', 'Відкрити чат Meet'],
-      ['hand', 'Підняти / опустити руку']
+      ['hand', 'Підняти / опустити руку'],
+      ['captions', 'Субтитри увімк./вимк.'],
+      ['summary', 'Зробити конспект → TG'],
+      ['sim', 'Тихий симулятор (🧪 Тест)'],
+      ['leave', 'Вийти з конференції Meet']
     ];
     for (const [keyName, label] of hkDefs) {
       const row = document.createElement('div');
@@ -1096,7 +1102,7 @@
     hkReset.className = 'quick-btn';
     hkReset.textContent = '↺ Скинути клавіші за замовчуванням';
     hkReset.addEventListener('click', () => {
-      saveHotkeys({ hud: 'Ctrl+Shift+Q', mic: 'Ctrl+Shift+M', chat: 'Ctrl+Shift+C', hand: 'Ctrl+Shift+H' });
+      saveHotkeys({ hud: 'Ctrl+Shift+Q', explain: 'Ctrl+Shift+E', mic: 'Ctrl+Shift+M', cam: 'Ctrl+Shift+V', chat: 'Ctrl+Shift+C', hand: 'Ctrl+Shift+H', captions: 'Ctrl+Shift+S', summary: 'Ctrl+Shift+K', sim: 'Ctrl+Shift+T', leave: 'Ctrl+Shift+L' });
       const btns = hkBody.querySelectorAll('div button');
       hkDefs.forEach(([k], i) => { if (btns[i]) btns[i].textContent = CONFIG.HOTKEYS[k]; });
     });
@@ -3317,20 +3323,41 @@
       const combo = eventToCombo(ev);
       if (!combo) return;
       const hk = CONFIG.HOTKEYS || {};
-      if (hk.hud && combo.toLowerCase() === String(hk.hud).toLowerCase()) {
+      const match = k => hk[k] && combo.toLowerCase() === String(hk[k]).toLowerCase();
+      if (match('hud')) {
         ev.preventDefault();
         if (typeof runQuickHudSolveNext === 'function') runQuickHudSolveNext();
-      } else if (hk.mic && combo.toLowerCase() === String(hk.mic).toLowerCase()) {
+      } else if (match('explain')) {
+        ev.preventDefault();
+        if (typeof runQuickHudExplain === 'function') runQuickHudExplain();
+      } else if (match('mic')) {
         ev.preventDefault();
         const mb = typeof findMicControlButton === 'function' ? findMicControlButton() : null;
         if (mb) mb.click();
-      } else if (hk.chat && combo.toLowerCase() === String(hk.chat).toLowerCase()) {
+      } else if (match('cam')) {
+        ev.preventDefault();
+        const cb = typeof findCameraControlButton === 'function' ? findCameraControlButton() : null;
+        if (cb) cb.click();
+      } else if (match('chat')) {
         ev.preventDefault();
         if (typeof ensureMeetChatOpen === 'function') ensureMeetChatOpen();
-      } else if (hk.hand && combo.toLowerCase() === String(hk.hand).toLowerCase()) {
+      } else if (match('hand')) {
         ev.preventDefault();
         const hb = typeof findButtonByLabel === 'function' ? findButtonByLabel(/підняти руку|опустити руку|raise hand|lower hand|поднять руку|опустить руку/i) : null;
         if (hb) hb.click();
+      } else if (match('captions')) {
+        ev.preventDefault();
+        const cap = typeof findCaptionsButton === 'function' ? findCaptionsButton() : null;
+        if (cap) cap.click();
+      } else if (match('summary')) {
+        ev.preventDefault();
+        if (typeof handleTelegramTextCommand === 'function') void handleTelegramTextCommand('/конспект');
+      } else if (match('sim')) {
+        ev.preventDefault();
+        if (typeof openSilentSimulator === 'function') openSilentSimulator();
+      } else if (match('leave')) {
+        ev.preventDefault();
+        if (typeof leaveCallAndReset === 'function') void leaveCallAndReset('🚪 Вийшов із Google Meet за гарячою клавішею.');
       }
     });
   }
