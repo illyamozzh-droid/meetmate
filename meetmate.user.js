@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      1.6.0
+// @version      1.6.1
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @run-at       document-idle
@@ -3116,7 +3116,10 @@
     if (ev.altKey) parts.push('Alt');
     if (ev.shiftKey) parts.push('Shift');
     if (!parts.length) return '';
-    const keyLabel = k.length === 1 ? k.toUpperCase() : k;
+    let keyLabel = '';
+    if (ev.code && /^Key([A-Z])$/.test(ev.code)) keyLabel = ev.code.slice(3);
+    else if (ev.code && /^Digit([0-9])$/.test(ev.code)) keyLabel = ev.code.slice(5);
+    else keyLabel = k.length === 1 ? k.toUpperCase() : k;
     parts.push(keyLabel);
     return parts.join('+');
   }
@@ -3216,19 +3219,57 @@
       'display:none'
     ].join(';');
 
-    hud.innerHTML = [
-      '<div style="display:flex;align-items:center;gap:6px;margin-bottom:8px;">',
-      '  <div style="font-weight:700;font-size:13px;letter-spacing:0.2px;flex:1;color:#fde047;">⚡ MeetMate <span id="mm-hud-src" style="font-weight:500;font-size:11px;color:#cbd5e1;margin-left:4px;"></span></div>',
-      '  <button id="mm-hud-mic" type="button" style="border:1px solid rgba(255,255,255,0.25);background:rgba(255,255,255,0.14);color:#fff;border-radius:8px;padding:4px 8px;font-size:11.5px;font-weight:600;cursor:pointer;">🎙 Мікро</button>',
-      '  <button id="mm-hud-close" type="button" title="Закрити" style="border:1px solid rgba(255,255,255,0.25);background:rgba(255,255,255,0.12);color:#fff;border-radius:8px;padding:4px 8px;font-size:12px;font-weight:700;cursor:pointer;">✕</button>',
-      '</div>',
-      '<div id="mm-hud-fast" style="font-size:14.5px;font-weight:600;color:#ffffff;background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.12);border-radius:10px;padding:8px 10px;white-space:pre-wrap;"></div>',
-      '<div id="mm-hud-detail" style="margin-top:7px;font-size:12.5px;color:#e2e8f0;white-space:pre-wrap;display:none;"></div>',
-      '<div style="display:flex;gap:6px;margin-top:9px;">',
-      '  <button id="mm-hud-explain" type="button" style="flex:1;border:1px solid rgba(96,165,250,0.45);background:rgba(37,99,235,0.55);color:#fff;border-radius:8px;padding:6px 8px;font-size:12px;font-weight:600;cursor:pointer;">💡 Поясни</button>',
-      '  <button id="mm-hud-next" type="button" style="flex:1;border:1px solid rgba(74,222,128,0.45);background:rgba(22,163,74,0.55);color:#fff;border-radius:8px;padding:6px 8px;font-size:12px;font-weight:600;cursor:pointer;">➡️ Виріши далі</button>',
-      '</div>'
-    ].join('');
+    const header = document.createElement('div');
+    header.style.cssText = 'display:flex;align-items:center;gap:6px;margin-bottom:8px;';
+
+    const titleWrap = document.createElement('div');
+    titleWrap.style.cssText = 'font-weight:700;font-size:13px;letter-spacing:0.2px;flex:1;color:#fde047;';
+    titleWrap.append(document.createTextNode('⚡ MeetMate '));
+    const srcSpan = document.createElement('span');
+    srcSpan.id = 'mm-hud-src';
+    srcSpan.style.cssText = 'font-weight:500;font-size:11px;color:#cbd5e1;margin-left:4px;';
+    titleWrap.appendChild(srcSpan);
+
+    const micBtn = document.createElement('button');
+    micBtn.id = 'mm-hud-mic';
+    micBtn.type = 'button';
+    micBtn.style.cssText = 'border:1px solid rgba(255,255,255,0.25);background:rgba(255,255,255,0.14);color:#fff;border-radius:8px;padding:4px 8px;font-size:11.5px;font-weight:600;cursor:pointer;';
+    micBtn.textContent = '🎙 Мікро';
+
+    const closeBtn = document.createElement('button');
+    closeBtn.id = 'mm-hud-close';
+    closeBtn.type = 'button';
+    closeBtn.title = 'Закрити';
+    closeBtn.style.cssText = 'border:1px solid rgba(255,255,255,0.25);background:rgba(255,255,255,0.12);color:#fff;border-radius:8px;padding:4px 8px;font-size:12px;font-weight:700;cursor:pointer;';
+    closeBtn.textContent = '✕';
+
+    header.append(titleWrap, micBtn, closeBtn);
+
+    const fastBox = document.createElement('div');
+    fastBox.id = 'mm-hud-fast';
+    fastBox.style.cssText = 'font-size:14.5px;font-weight:600;color:#ffffff;background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.12);border-radius:10px;padding:8px 10px;white-space:pre-wrap;';
+
+    const detailBox = document.createElement('div');
+    detailBox.id = 'mm-hud-detail';
+    detailBox.style.cssText = 'margin-top:7px;font-size:12.5px;color:#e2e8f0;white-space:pre-wrap;display:none;';
+
+    const footer = document.createElement('div');
+    footer.style.cssText = 'display:flex;gap:6px;margin-top:9px;';
+
+    const explainBtn = document.createElement('button');
+    explainBtn.id = 'mm-hud-explain';
+    explainBtn.type = 'button';
+    explainBtn.style.cssText = 'flex:1;border:1px solid rgba(96,165,250,0.45);background:rgba(37,99,235,0.55);color:#fff;border-radius:8px;padding:6px 8px;font-size:12px;font-weight:600;cursor:pointer;';
+    explainBtn.textContent = '💡 Поясни';
+
+    const nextBtn = document.createElement('button');
+    nextBtn.id = 'mm-hud-next';
+    nextBtn.type = 'button';
+    nextBtn.style.cssText = 'flex:1;border:1px solid rgba(74,222,128,0.45);background:rgba(22,163,74,0.55);color:#fff;border-radius:8px;padding:6px 8px;font-size:12px;font-weight:600;cursor:pointer;';
+    nextBtn.textContent = '➡️ Виріши далі';
+
+    footer.append(explainBtn, nextBtn);
+    hud.append(header, fastBox, detailBox, footer);
 
     document.body.appendChild(hud);
 
@@ -3255,18 +3296,22 @@
   }
 
   function showQuickHud({ fastText = '', detailText = '', sourceLabel = '' } = {}) {
-    const hud = ensureQuickHud();
-    hud.style.display = 'block';
-    const srcEl = hud.querySelector('#mm-hud-src');
-    const fastEl = hud.querySelector('#mm-hud-fast');
-    const detailEl = hud.querySelector('#mm-hud-detail');
-    if (sourceLabel !== undefined && srcEl) srcEl.textContent = sourceLabel;
-    if (fastText !== '' && fastEl) fastEl.textContent = fastText;
-    if (detailText !== '') {
-      detailEl.textContent = detailText;
-      detailEl.style.display = 'block';
+    try {
+      const hud = ensureQuickHud();
+      hud.style.display = 'block';
+      const srcEl = hud.querySelector('#mm-hud-src');
+      const fastEl = hud.querySelector('#mm-hud-fast');
+      const detailEl = hud.querySelector('#mm-hud-detail');
+      if (sourceLabel !== undefined && srcEl) srcEl.textContent = sourceLabel;
+      if (fastText !== '' && fastEl) fastEl.textContent = fastText;
+      if (detailText !== '') {
+        detailEl.textContent = detailText;
+        detailEl.style.display = 'block';
+      }
+      updateQuickHudMicUi(hud);
+    } catch (err) {
+      console.warn('[MeetMate] HUD error:', err);
     }
-    updateQuickHudMicUi(hud);
   }
 
   async function runQuickHudExplain() {
