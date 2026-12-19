@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      1.5.2
+// @version      1.6.0
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @run-at       document-idle
@@ -25,7 +25,8 @@
   // Не публікуй цей файл із заповненими BOT_TOKEN або GEMINI_API_KEY.
   // ---------------------------------------------------------------------------
   const CONFIG = {
-    APP_NAME: 'MeetMate',          // Назва скрипта (можна змінити в Налаштуваннях)
+    APP_NAME: 'MeetMate',
+    HOTKEYS: { hud: 'Ctrl+Shift+Q', mic: 'Ctrl+Shift+M', chat: 'Ctrl+Shift+C', hand: 'Ctrl+Shift+H' },          // Назва скрипта (можна змінити в Налаштуваннях)
     // Cloud Mode (необов'язково): один сервер Cloudflare Worker замість ручних BOT_TOKEN/CHAT_ID/API-ключів.
     CLOUD_URL: 'https://meetmate-relay.illyamozzh.workers.dev', // Готовий сервер (однокласникам потрібен лише 6-значний код)
     CLOUD_TOKEN: '',               // Заповнюється автоматично після введення 6-значного коду від бота
@@ -1007,9 +1008,99 @@
     openSchedBtn.className = 'quick-btn';
     openSchedBtn.textContent = '📅 Посилання і розклад';
 
+    // Кнопка відключення пристрою (POST /api/revoke на захищеному Worker)
+    const revokeBtn = document.createElement('button');
+    revokeBtn.className = 'quick-btn';
+    revokeBtn.textContent = '🚪 Відключити пристрій (скинути токен)';
+    revokeBtn.style.display = CONFIG.CLOUD_TOKEN ? 'block' : 'none';
+    revokeBtn.addEventListener('click', async () => {
+      try {
+        if (isCloudMode()) await cloudPost('/api/revoke', {}, 8000).catch(() => {});
+      } catch (_) {}
+      CONFIG.CLOUD_TOKEN = '';
+      try {
+        const s = typeof loadUserSettings === 'function' ? loadUserSettings() : {};
+        s.CLOUD_TOKEN = '';
+        if (typeof saveUserSettings === 'function') saveUserSettings(s);
+      } catch (_) {}
+      pairBtn.textContent = '🔗 Підключити через код';
+      revokeBtn.style.display = 'none';
+      setStatus('Пристрій відключено від Cloud', 'active');
+    });
+
+    // Сховані за замовчуванням ручні API-ключі та Bot Token (1 клік для власного бота)
+    const advKeysDetails = document.createElement('details');
+    advKeysDetails.style.cssText = 'border:1px solid rgba(255,255,255,0.14);border-radius:10px;padding:8px 10px;background:rgba(255,255,255,0.03);';
+    const advKeysSummary = document.createElement('summary');
+    advKeysSummary.textContent = '🔑 Розширені ключі (свій бот / API)';
+    advKeysSummary.style.cssText = 'cursor:pointer;font-size:12.5px;font-weight:700;color:#cbd5e1;user-select:none;';
+    const advKeysBody = document.createElement('div');
+    advKeysBody.style.cssText = 'display:flex;flex-direction:column;gap:8px;margin-top:8px;';
+    advKeysBody.append(fBot.wrap, fChat.wrap, fGem.wrap, fOpenRouter.wrap, fGroq.wrap);
+    advKeysDetails.append(advKeysSummary, advKeysBody);
+
+    // Вкладка-блок «Гарячі клавіші» для ПК (Edge/Chrome)
+    const hkDetails = document.createElement('details');
+    hkDetails.style.cssText = 'border:1px solid rgba(255,255,255,0.14);border-radius:10px;padding:8px 10px;background:rgba(255,255,255,0.03);';
+    const hkSummary = document.createElement('summary');
+    hkSummary.textContent = '⌨️ Гарячі клавіші (для ПК)';
+    hkSummary.style.cssText = 'cursor:pointer;font-size:12.5px;font-weight:700;color:#cbd5e1;user-select:none;';
+    const hkBody = document.createElement('div');
+    hkBody.style.cssText = 'display:flex;flex-direction:column;gap:6px;margin-top:8px;';
+    const hkDefs = [
+      ['hud', 'Вікно швидкої відповіді (HUD)'],
+      ['mic', 'Мікрофон увімк./вимк.'],
+      ['chat', 'Відкрити чат Meet'],
+      ['hand', 'Підняти / опустити руку']
+    ];
+    for (const [keyName, label] of hkDefs) {
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;';
+      const lbl = document.createElement('span');
+      lbl.textContent = label;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'quick-btn';
+      btn.style.cssText = 'min-width:128px;font-family:monospace;font-size:11.5px;padding:4px 8px;';
+      btn.textContent = CONFIG.HOTKEYS[keyName] || 'Не призначено';
+      btn.addEventListener('click', () => {
+        btn.textContent = 'Натисни клавішу…';
+        const onKey = ev => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (ev.key === 'Escape') {
+            btn.textContent = CONFIG.HOTKEYS[keyName] || 'Не призначено';
+            document.removeEventListener('keydown', onKey, true);
+            return;
+          }
+          const combo = eventToCombo(ev);
+          if (!combo) return;
+          saveHotkeys({ [keyName]: combo });
+          btn.textContent = combo;
+          document.removeEventListener('keydown', onKey, true);
+        };
+        document.addEventListener('keydown', onKey, true);
+      });
+      row.append(lbl, btn);
+      hkBody.appendChild(row);
+    }
+    const hkReset = document.createElement('button');
+    hkReset.type = 'button';
+    hkReset.className = 'quick-btn';
+    hkReset.textContent = '↺ Скинути клавіші за замовчуванням';
+    hkReset.addEventListener('click', () => {
+      saveHotkeys({ hud: 'Ctrl+Shift+Q', mic: 'Ctrl+Shift+M', chat: 'Ctrl+Shift+C', hand: 'Ctrl+Shift+H' });
+      const btns = hkBody.querySelectorAll('div button');
+      hkDefs.forEach(([k], i) => { if (btns[i]) btns[i].textContent = CONFIG.HOTKEYS[k]; });
+    });
+    hkBody.appendChild(hkReset);
+    hkDetails.append(hkSummary, hkBody);
+
     settingsCard.append(
-      settingsTitle, fAppName.wrap, fCloudUrl.wrap, fPairCode.wrap, pairBtn, fBot.wrap, fChat.wrap, fGem.wrap, fOpenRouter.wrap, fGroq.wrap, fName.wrap, fTriggers.wrap, autoTrigBtn,
-      fSilence.wrap, fLobby.wrap, autoLeaveRow, openSchedBtn, settingsActions
+      settingsTitle, fAppName.wrap, fCloudUrl.wrap, fPairCode.wrap, pairBtn, revokeBtn,
+      fName.wrap, fTriggers.wrap, autoTrigBtn,
+      fSilence.wrap, fLobby.wrap, autoLeaveRow,
+      hkDetails, advKeysDetails, openSchedBtn, settingsActions
     );
     settingsModal.appendChild(settingsCard);
 
@@ -1873,6 +1964,9 @@
               ],
               [
                 { text: '📚 Конспект', callback_data: 'summary_now' },
+                { text: '📝 Д/з', callback_data: 'hw_now' }
+              ],
+              [
                 { text: '🚪 Вийти з уроку', callback_data: 'leave_call_now' }
               ]
             ]
@@ -1949,6 +2043,8 @@
               runBg(() => handleTelegramTextCommand('/openchat'));
             } else if (cq.data === 'summary_now') {
               runBg(() => handleTelegramTextCommand('/конспект'));
+            } else if (cq.data === 'hw_now') {
+              runBg(() => handleTelegramTextCommand('/hw'));
             } else if (cq.data === 'ask_screen') {
               runBg(() => handleTelegramTextCommand('/ask'));
             } else if (cq.data === 'recap_now') {
@@ -2990,6 +3086,66 @@
       STATE.prepareInProgress = false;
     });
     STATE.preparedPromise = promise;
+  }
+
+  // --- Гарячі клавіші (ПК) ---
+  function loadHotkeys() {
+    try {
+      const raw = (typeof GM_getValue === 'function') ? GM_getValue('meetmate_hotkeys', '') : localStorage.getItem('meetmate_hotkeys');
+      if (raw) {
+        const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        if (parsed && typeof parsed === 'object') {
+          CONFIG.HOTKEYS = { ...CONFIG.HOTKEYS, ...parsed };
+        }
+      }
+    } catch (_) {}
+  }
+  function saveHotkeys(obj) {
+    CONFIG.HOTKEYS = { ...CONFIG.HOTKEYS, ...obj };
+    try {
+      const str = JSON.stringify(CONFIG.HOTKEYS);
+      if (typeof GM_setValue === 'function') GM_setValue('meetmate_hotkeys', str);
+      else localStorage.setItem('meetmate_hotkeys', str);
+    } catch (_) {}
+  }
+  function eventToCombo(ev) {
+    const k = ev.key;
+    if (!k || ['Control', 'Shift', 'Alt', 'Meta'].includes(k)) return '';
+    const parts = [];
+    if (ev.ctrlKey) parts.push('Ctrl');
+    if (ev.altKey) parts.push('Alt');
+    if (ev.shiftKey) parts.push('Shift');
+    if (!parts.length) return '';
+    const keyLabel = k.length === 1 ? k.toUpperCase() : k;
+    parts.push(keyLabel);
+    return parts.join('+');
+  }
+  loadHotkeys();
+
+  if (!window.__meetmateHotkeysBound) {
+    window.__meetmateHotkeysBound = true;
+    document.addEventListener('keydown', ev => {
+      const tag = (ev.target && ev.target.tagName) ? ev.target.tagName.toLowerCase() : '';
+      if (tag === 'input' || tag === 'textarea' || (ev.target && ev.target.isContentEditable)) return;
+      const combo = eventToCombo(ev);
+      if (!combo) return;
+      const hk = CONFIG.HOTKEYS || {};
+      if (hk.hud && combo.toLowerCase() === String(hk.hud).toLowerCase()) {
+        ev.preventDefault();
+        if (typeof runQuickHudSolveNext === 'function') runQuickHudSolveNext();
+      } else if (hk.mic && combo.toLowerCase() === String(hk.mic).toLowerCase()) {
+        ev.preventDefault();
+        const mb = typeof findMicControlButton === 'function' ? findMicControlButton() : null;
+        if (mb) mb.click();
+      } else if (hk.chat && combo.toLowerCase() === String(hk.chat).toLowerCase()) {
+        ev.preventDefault();
+        if (typeof ensureMeetChatOpen === 'function') ensureMeetChatOpen();
+      } else if (hk.hand && combo.toLowerCase() === String(hk.hand).toLowerCase()) {
+        ev.preventDefault();
+        const hb = typeof findButtonByLabel === 'function' ? findButtonByLabel(/підняти руку|опустити руку|raise hand|lower hand|поднять руку|опустить руку/i) : null;
+        if (hb) hb.click();
+      }
+    });
   }
 
   // =========================================================================
