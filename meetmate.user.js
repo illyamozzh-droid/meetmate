@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      1.6.1
+// @version      1.6.2
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @run-at       document-idle
@@ -26,6 +26,7 @@
   // ---------------------------------------------------------------------------
   const CONFIG = {
     APP_NAME: 'MeetMate',
+    SHOW_AI_DEBUG: true,           // Тимчасова позначка: яка модель відповіла і за скільки сек
     HOTKEYS: { hud: 'Ctrl+Shift+Q', mic: 'Ctrl+Shift+M', chat: 'Ctrl+Shift+C', hand: 'Ctrl+Shift+H' },          // Назва скрипта (можна змінити в Налаштуваннях)
     // Cloud Mode (необов'язково): один сервер Cloudflare Worker замість ручних BOT_TOKEN/CHAT_ID/API-ключів.
     CLOUD_URL: 'https://meetmate-relay.illyamozzh.workers.dev', // Готовий сервер (однокласникам потрібен лише 6-значний код)
@@ -348,6 +349,8 @@
     actedRollCallMsgIds: new Set(),
     replyDraftSeq: 0,
     replyDrafts: new Map(),
+    lastAiMeta: null,
+    lastJudgeAt: 0,
     awaitingRollCallEdit: false,
     titleEl: null,
     settingsTitleEl: null,
@@ -2398,6 +2401,11 @@
             systemInstruction: options.systemInstruction || ''
           }
         }, options.fast ? Math.min(options.timeout || 8000, 10000) : Math.max(options.timeout || 15000, 18000));
+        STATE.lastAiMeta = {
+          provider: String(res.provider || '?'),
+          ms: Number(res.ms || 0),
+          skipped: Array.isArray(res.skipped) ? res.skipped : []
+        };
         return String(res.text || '').trim();
       } catch (err) {
         console.warn('[MeetMate] Cloud AI:', err);
@@ -2576,6 +2584,9 @@
       handleTrigger(line, { ...matches, names: ['(продовження після імені)'], _followup: true });
     } else if (matches.prepare.length) {
       startPrepareAnswer(matches.prepare.join(', '));
+      void aiJudgeAmbiguousCall(line);
+    } else if (/(?:^|[^\p{L}])(?:ля|мож(?:е|н)?|ти\s+тут|на\s+місці|скажи|відпові)(?=$|[^\p{L}])/iu.test(line)) {
+      void aiJudgeAmbiguousCall(line);
     }
 
   }
@@ -3413,6 +3424,46 @@
     }
   }
 
+  function formatAiDebugTag() {
+    if (!CONFIG.SHOW_AI_DEBUG || !STATE.lastAiMeta) return '';
+    const m = STATE.lastAiMeta;
+    const sec = m.ms ? `${(m.ms / 1000).toFixed(1)}с` : '';
+    const skip = m.skipped && m.skipped.length ? ` | проп.: ${m.skipped.slice(0, 2).join(', ')}` : '';
+    return `${m.provider}${sec ? ' · ' + sec : ''}${skip}`;
+  }
+
+  // Молнієносний ШІ-арбітр (ТІЛЬКИ на спірних натяках, не частіше 1 разу на 12 с — через Groq fast-path < 1 с)
+  async function aiJudgeAmbiguousCall(latestLine) {
+    const now = NOW();
+    if (!CONFIG.SEND_TO_GEMINI || !isCloudMode()) return;
+    if (now - (STATE.lastJudgeAt || 0) < 12000) return;
+    if (STATE.lastNameTriggerAt && now - STATE.lastNameTriggerAt < 10000) return;
+    STATE.lastJudgeAt = now;
+    const recent = STATE.buffer.slice(-3).map(i => i.text).join('\n');
+    const target = [CONFIG.PARTICIPANT_NAME, ...(CONFIG.NAME_TRIGGERS || [])].filter(Boolean).join(', ');
+    if (!target) return;
+    const prompt = [
+      `Учень: ${target}.`,
+      'Останні репліки субтитрів Google Meet (можуть містити помилки розпізнавання!):',
+      recent || latestLine,
+      'Чи звертається вчитель прямо зараз до цього учня (або просить його відповісти / відмітитись)?',
+      'Відповідай ЛИШЕ одним словом: YES або NO.'
+    ].join('\n');
+    try {
+      const verdict = await askGemini(prompt, null, {
+        fast: true,
+        thinkingLevel: 'low',
+        maxOutputTokens: 12,
+        timeout: 4000,
+        systemInstruction: 'Ти миттєвий бінарний фільтр. Відповідай ТІЛЬКИ YES або NO без пояснень.'
+      });
+      if (/^\s*YES\b/i.test(String(verdict || ''))) {
+        pushDiagLog(`ШІ-арбітр підтвердив виклик (${formatAiDebugTag()})`);
+        handleTrigger(latestLine, { names: ['(ШІ-арбітр)'], keywords: [], prepare: [], _followup: true });
+      }
+    } catch (_) {}
+  }
+
   async function handleTrigger(line, matches) {
     const timestamp = NOW();
     const eventTimestamp = timestamp;
@@ -3559,7 +3610,8 @@
       const fastTask = fastSourcePromise.then(async reply => {
         if (!reply || NOW() - eventTimestamp > 45000) return; // Не надсилати відповіді на застарілі фрази.
         const cleanReply = reply.slice(0, CONFIG.AI_REPLY_MAX_CHARS);
-        showQuickHud({ fastText: cleanReadableText(cleanReply) });
+        const _aiTag = formatAiDebugTag();
+        showQuickHud({ fastText: cleanReadableText(cleanReply), sourceLabel: _aiTag || (screenFrame ? 'Екран + субтитри' : 'Субтитри') });
         if (CONFIG.SEND_AI_REPLY_TO_TELEGRAM) {
           const prettyReply = cleanReadableText(cleanReply);
           STATE.replyDraftSeq = (STATE.replyDraftSeq || 0) + 1;
@@ -3573,7 +3625,7 @@
           STATE.pendingRollCallCreatedAt = NOW();
           STATE.awaitingRollCallEdit = false;
           await sendTelegram(
-            `⚡ Швидка відповідь:\n${prettyReply}`,
+            `${_aiTag ? `⚡ Швидка відповідь (${_aiTag}):` : "⚡ Швидка відповідь:"}\n${prettyReply}`,
             {
               reply_markup: {
                 inline_keyboard: [
