@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      1.8.0
+// @version      1.8.1
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @run-at       document-idle
@@ -2103,6 +2103,50 @@
       }
       return;
     }
+    // Звичайна мова БЕЗ слеша (команди зі слешем працюють як і раніше!)
+    if (!text.startsWith('/')) {
+      const sayNatural = /^(?:напиши|скажи|відправ|отправь|передай)\s+(?:в|у)\s+чат(?:\s+meet)?\s*(?:,|:|що|что)?\s+([\s\S]+)$/i.exec(text);
+      if (sayNatural && sayNatural[1]) {
+        const msgBody = stripOuterQuotes(sayNatural[1]);
+        const ok = await sendDirectChatMessage(msgBody);
+        await sendTelegram(ok ? `💬 Написав у чат Meet:\n«${msgBody}»` : '❌ Не вдалося знайти поле чату Meet.');
+        return;
+      }
+      if (/^(?:підніми|подними|опусти)\s+руку$/i.test(text)) {
+        await handleTelegramTextCommand('/рука');
+        return;
+      }
+      if (/^(?:відкрий|открой)\s+чат(?:\s+meet)?$/i.test(text)) {
+        await handleTelegramTextCommand('/openchat');
+        return;
+      }
+      if (/^(?:зроби|сделай|скинь|дай)\s+конспект(?:\s+за\s+(?:тиждень|неделю))?$/i.test(text)) {
+        await handleTelegramTextCommand(/тиждень|неделю/i.test(text) ? '/week' : '/конспект');
+        return;
+      }
+      if (/^(?:експорт|экспорт|скачати|скачать|скинь\s+файл)(?:\s+конспект[а-яіїєґ]*)?(?:\s+(html|md|txt))?$/i.test(text)) {
+        const fmt = (RegExp.$1 || 'html').toLowerCase();
+        await sendTelegramDocument(fmt);
+        return;
+      }
+      if (/^(?:що|что)\s+(?:було|было)(?:\s+(?:щойно|только\s+что|на\s+уроці))?$/i.test(text)) {
+        await handleTelegramTextCommand('/recap');
+        return;
+      }
+      if (/^(?:яке|какое|что\s+по|що\s+по)\s*(?:дз|д\/з|домашк[а-яіїєґ]*)\??$/i.test(text)) {
+        await handleTelegramTextCommand('/hw');
+        return;
+      }
+      if (/^(?:вийди|выйди|закрий\s+урок|закрой\s+урок)(?:\s+(?:з|из)\s+(?:уроку|урока|meet|міту|дзвінка))?$/i.test(text)) {
+        await handleTelegramTextCommand('/leave');
+        return;
+      }
+      if (/^(?:допоможи|помоги|виріши|реши)(?:\s+(?:з|с)\s+(?:екрана|экрана))?$/i.test(text)) {
+        await handleTelegramTextCommand('/ask');
+        return;
+      }
+    }
+
     const lower = text.toLocaleLowerCase('uk-UA');
 
     // 0. Просто відкрити панель чату Meet без відправлення тексту
@@ -2453,6 +2497,9 @@
               runBg(() => handleTelegramTextCommand('/конспект'));
             } else if (cq.data === 'hw_now') {
               runBg(() => handleTelegramTextCommand('/hw'));
+            } else if (cq.data === 'exp_html' || cq.data === 'exp_md' || cq.data === 'exp_txt') {
+              const fmt = cq.data.slice(4);
+              runBg(() => sendTelegramDocument(fmt));
             } else if (cq.data === 'ask_screen') {
               runBg(() => handleTelegramTextCommand('/ask'));
             } else if (cq.data === 'recap_now') {
@@ -4855,7 +4902,18 @@
         STATE.summarySentForCall = true;
         saveHomeworkFromSummary(subjectLabel, summary);
         saveWeeklyNote(subjectLabel, summary);
-        await sendTelegram(`📚 Конспект уроку (${subjectLabel}):\n\n${cleanReadableText(summary).slice(0, 3800)}`);
+        await sendTelegram(
+          `📚 Конспект уроку (${subjectLabel}):\n\n${cleanReadableText(summary).slice(0, 3700)}`,
+          {
+            reply_markup: {
+              inline_keyboard: [[
+                { text: '📄 HTML', callback_data: 'exp_html' },
+                { text: '📝 .MD', callback_data: 'exp_md' },
+                { text: '📃 .TXT', callback_data: 'exp_txt' }
+              ]]
+            }
+          }
+        );
         if (manual) setStatus('Конспект надіслано в Telegram', 'active');
         return true;
       }
@@ -5159,6 +5217,36 @@
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1500);
+  }
+
+  async function sendTelegramDocument(format = 'html') {
+    const store = loadWeeklyNotes();
+    let content = '', mime = 'text/plain;charset=utf-8', ext = 'txt';
+    if (format === 'html') { content = formatWeeklyNotesHtml(store); mime = 'text/html;charset=utf-8'; ext = 'html'; }
+    else if (format === 'md') { content = formatWeeklyNotesMarkdown(store); mime = 'text/markdown;charset=utf-8'; ext = 'md'; }
+    else { content = formatWeeklyNotesText(store); }
+    const filename = `meetmate_notes_${store.weekKey}.${ext}`;
+    const caption = `📚 Конспекти за тиждень (${store.weekKey})`;
+
+    if (isCloudMode()) {
+      try {
+        const res = await cloudPost('/api/sendDocument', { filename, content, caption }, 15000);
+        return Boolean(res && res.ok);
+      } catch (err) {
+        console.warn('[MeetMate] Cloud sendDocument:', err);
+        return false;
+      }
+    }
+    if (!CONFIG.BOT_TOKEN || !CONFIG.CHAT_ID) return false;
+    try {
+      const fd = new FormData();
+      fd.append('chat_id', String(CONFIG.CHAT_ID));
+      fd.append('document', new Blob([content], { type: mime }), filename);
+      fd.append('caption', caption);
+      const r = await fetch(`https://api.telegram.org/bot${CONFIG.BOT_TOKEN}/sendDocument`, { method: 'POST', body: fd });
+      const d = await r.json().catch(() => ({}));
+      return Boolean(d.ok);
+    } catch (_) { return false; }
   }
 
   async function maybeSendSundayWeeklyDigest() {
