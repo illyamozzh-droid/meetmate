@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      1.7.0
+// @version      1.8.0
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @run-at       document-idle
@@ -1021,6 +1021,18 @@
     openSchedBtn.className = 'quick-btn';
     openSchedBtn.textContent = '📅 Посилання і розклад';
 
+    const expRow = document.createElement('div');
+    expRow.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;';
+    for (const [fmt, lbl] of [['html', '📄 Експорт HTML'], ['md', '📝 .MD'], ['txt', '📃 .TXT']]) {
+      const eb = document.createElement('button');
+      eb.type = 'button';
+      eb.className = 'quick-btn';
+      eb.style.cssText = 'flex:1;min-width:80px;font-size:11.5px;padding:6px 8px;';
+      eb.textContent = lbl;
+      eb.addEventListener('click', () => downloadWeeklyNotes(fmt));
+      expRow.appendChild(eb);
+    }
+
     // Кнопка відключення пристрою (POST /api/revoke на захищеному Worker)
     const revokeBtn = document.createElement('button');
     revokeBtn.className = 'quick-btn';
@@ -1157,7 +1169,7 @@
           cb.className = 'quick-btn';
           cb.textContent = clbl;
           cb.style.cssText = 'flex:1;min-width:90px;font-size:11px;padding:4px 6px;';
-          cb.addEventListener('click', () => saveUiTheme({ corner: cid }));
+          cb.addEventListener('click', () => saveUiTheme({ corner: cid, panelPos: null, hudPos: null }));
           cornerRow.appendChild(cb);
         }
 
@@ -1202,7 +1214,7 @@
         thBody.append(sScale, sOp, sBr, cornerRow, bgRow);
         thDetails.append(thSummary, thBody);
         return thDetails;
-      })(), advKeysDetails, openSchedBtn, settingsActions
+      })(), advKeysDetails, expRow, openSchedBtn, settingsActions
     );
     settingsModal.appendChild(settingsCard);
 
@@ -1475,8 +1487,121 @@
     rawSchedBody.append(linksLabel, linksBtns, schedLabel, weekAnchorRow, weekAnchorHint, importBtns);
     rawSchedDetails.append(rawSchedSummary, rawSchedBody);
 
+    // Імпорт із Google Календаря (.ics без пароля) з чекбоксами вибору
+    const icsDetails = document.createElement('details');
+    icsDetails.style.cssText = 'border:1px solid rgba(59,130,246,0.35);border-radius:10px;padding:8px;background:rgba(59,130,246,0.06);';
+    const icsSummary = document.createElement('summary');
+    icsSummary.textContent = '📆 Імпорт з Google Календаря (.ics без пароля)';
+    icsSummary.style.cssText = 'cursor:pointer;font-size:12px;font-weight:700;color:#93c5fd;user-select:none;';
+    const icsBody = document.createElement('div');
+    icsBody.style.cssText = 'display:flex;flex-direction:column;gap:6px;margin-top:8px;';
+
+    const icsHint = document.createElement('div');
+    icsHint.style.cssText = 'font-size:11px;color:#cbd5e1;';
+    icsHint.textContent = 'Google Календар → Налаштування → Інтегрувати календар → Секретна адреса iCal (або завантаж файл .ics). Пароль НЕ потрібен.';
+
+    const icsUrlRow = document.createElement('div');
+    icsUrlRow.className = 'sched-row';
+    const icsUrlInp = document.createElement('input');
+    icsUrlInp.placeholder = 'https://calendar.google.com/calendar/ical/.../basic.ics';
+    icsUrlInp.style.flex = '1';
+    const icsFetchBtn = document.createElement('button');
+    icsFetchBtn.type = 'button';
+    icsFetchBtn.textContent = 'Читати';
+    icsUrlRow.append(icsUrlInp, icsFetchBtn);
+
+    const icsFileLbl = document.createElement('label');
+    icsFileLbl.textContent = '📂 Або вибрати файл .ics';
+    icsFileLbl.style.cssText = 'text-align:center;border:1px solid rgba(255,255,255,0.2);background:rgba(255,255,255,0.08);padding:5px;border-radius:8px;cursor:pointer;font-size:11.5px;font-weight:700;';
+    const icsFileInp = document.createElement('input');
+    icsFileInp.type = 'file'; icsFileInp.accept = '.ics,text/calendar'; icsFileInp.style.display = 'none';
+    icsFileLbl.appendChild(icsFileInp);
+
+    const icsList = document.createElement('div');
+    icsList.style.cssText = 'max-height:150px;overflow:auto;display:flex;flex-direction:column;gap:4px;';
+    const icsApplyBtn = document.createElement('button');
+    icsApplyBtn.type = 'button';
+    icsApplyBtn.textContent = '✅ Додати вибрані в розклад';
+    icsApplyBtn.style.display = 'none';
+    icsApplyBtn.style.background = '#16a34a';
+
+    let parsedIcsItems = [];
+    const renderIcsChoices = items => {
+      parsedIcsItems = items;
+      while (icsList.firstChild) icsList.removeChild(icsList.firstChild);
+      if (!items.length) {
+        const empty = document.createElement('div');
+        empty.style.cssText = 'font-size:11.5px;color:#fca5a5;';
+        empty.textContent = 'Подій із посиланнями meet.google.com не знайдено.';
+        icsList.appendChild(empty);
+        icsApplyBtn.style.display = 'none';
+        return;
+      }
+      items.forEach((ev, idx) => {
+        const row = document.createElement('label');
+        row.style.cssText = 'display:flex;align-items:center;gap:6px;font-size:11.5px;background:rgba(15,23,42,0.7);padding:4px 6px;border-radius:6px;cursor:pointer;';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox'; cb.checked = true; cb.dataset.idx = String(idx);
+        const span = document.createElement('span');
+        span.textContent = `${dayLabels[ev.day] || '?'} ${ev.start} — ${ev.subject}`;
+        row.append(cb, span);
+        icsList.appendChild(row);
+      });
+      icsApplyBtn.style.display = 'block';
+    };
+
+    icsFetchBtn.addEventListener('click', async () => {
+      const url = icsUrlInp.value.trim();
+      if (!/^https:\/\//i.test(url)) {
+        schedStatus.textContent = 'Встав коректне https:// посилання на .ics.';
+        return;
+      }
+      schedStatus.textContent = 'Завантажую календар…';
+      try {
+        const res = await gmRequest({ method: 'GET', url, timeout: 15000 });
+        renderIcsChoices(parseIcsMeetEvents(res.responseText || ''));
+        schedStatus.textContent = `Знайдено ${parsedIcsItems.length} подій із Meet — вибери потрібні!`;
+      } catch (e) {
+        schedStatus.textContent = 'Не вдалося завантажити .ics (спробуй експортувати файл).';
+      }
+    });
+
+    icsFileInp.addEventListener('change', async ev => {
+      const file = ev.target.files && ev.target.files[0];
+      if (!file) return;
+      const text = await file.text();
+      renderIcsChoices(parseIcsMeetEvents(text));
+      schedStatus.textContent = `Із файлу знайдено ${parsedIcsItems.length} подій із Meet!`;
+    });
+
+    icsApplyBtn.addEventListener('click', () => {
+      const checked = [...icsList.querySelectorAll('input[type="checkbox"]:checked')];
+      let added = 0;
+      for (const cb of checked) {
+        const ev = parsedIcsItems[Number(cb.dataset.idx)];
+        if (!ev) continue;
+        const dup = (CONFIG.LESSON_SCHEDULE || []).some(x => Number(x.day) === ev.day && x.start === ev.start && x.url === ev.url);
+        if (!dup) {
+          CONFIG.LESSON_SCHEDULE.push(ev);
+          added++;
+        }
+      }
+      try {
+        if (typeof saveUserSettings === 'function') {
+          const s = typeof loadUserSettings === 'function' ? loadUserSettings() : {};
+          s.LESSON_SCHEDULE = CONFIG.LESSON_SCHEDULE;
+          saveUserSettings(s);
+        }
+      } catch (_) {}
+      renderVisualSched();
+      schedStatus.textContent = `✅ Додано ${added} уроків із Google Календаря!`;
+    });
+
+    icsBody.append(icsHint, icsUrlRow, icsFileLbl, icsList, icsApplyBtn);
+    icsDetails.append(icsSummary, icsBody);
+
     schedCard.append(
-      schedTitle, otBox, visualSchedBox, addRow, rawSchedDetails, schedStatus, schedActions
+      schedTitle, otBox, icsDetails, visualSchedBox, addRow, rawSchedDetails, schedStatus, schedActions
     );
     schedModal.appendChild(schedCard);
 
@@ -1484,6 +1609,7 @@
     mountTarget.appendChild(host);
 
     STATE.panel = host;
+    makeDraggable(host, head, 'panelPos');
     setTimeout(() => applyUiTheme(), 0);
     STATE.statusText = statusEl;
     STATE.statusDot = dot;
@@ -2066,6 +2192,16 @@
     // 4c. Зібране Д/з за сьогодні
     if (/^(?:hw|дз|домашка)$/i.test(cleanCmd)) {
       await sendTelegram(formatDailyHomeworkMessage());
+      return;
+    }
+
+    // 4c0. Повні конспекти за тиждень (по предметах)
+    if (/^(?:week|тиждень|неделя|notes|конспекти)$/i.test(cleanCmd)) {
+      const text = formatWeeklyNotesText();
+      const chunkSize = 3700;
+      for (let i = 0; i < text.length; i += chunkSize) {
+        await sendTelegram(text.slice(i, i + chunkSize));
+      }
       return;
     }
 
@@ -3571,6 +3707,7 @@
 
     footer.append(explainBtn, nextBtn);
     hud.append(header, fastBox, detailBox, footer);
+    makeDraggable(hud, header, 'hudPos');
 
     document.body.appendChild(hud);
 
@@ -3888,7 +4025,9 @@
     opacity: 90,      // 25..100 (%)
     brightness: 100,  // 40..130 (%)
     corner: 'br',     // br | bl | tr | tl
-    bgImage: ''       // compressed JPEG dataURL
+    bgImage: '',      // compressed JPEG dataURL
+    panelPos: null,   // { left, top } for drag-and-drop
+    hudPos: null      // { left, top } for drag-and-drop
   };
   function loadUiTheme() {
     try {
@@ -3910,6 +4049,117 @@
     applyUiTheme(next);
     return next;
   }
+  function makeDraggable(targetEl, handleEl, posKey) {
+    if (!targetEl || !handleEl || handleEl.dataset.mmDragBound) return;
+    handleEl.dataset.mmDragBound = '1';
+    handleEl.style.cursor = 'grab';
+    handleEl.style.touchAction = 'none';
+
+    let dragging = false, startX = 0, startY = 0, origL = 0, origT = 0;
+    handleEl.addEventListener('pointerdown', ev => {
+      if (ev.target && ev.target.closest && ev.target.closest('button,input,select,a')) return;
+      dragging = true;
+      const rect = targetEl.getBoundingClientRect();
+      startX = ev.clientX;
+      startY = ev.clientY;
+      origL = rect.left;
+      origT = rect.top;
+      targetEl.style.right = 'auto';
+      targetEl.style.bottom = 'auto';
+      targetEl.style.left = `${Math.max(4, origL)}px`;
+      targetEl.style.top = `${Math.max(4, origT)}px`;
+      handleEl.style.cursor = 'grabbing';
+      try { handleEl.setPointerCapture(ev.pointerId); } catch (_) {}
+    });
+    handleEl.addEventListener('pointermove', ev => {
+      if (!dragging) return;
+      const dx = ev.clientX - startX;
+      const dy = ev.clientY - startY;
+      const maxL = Math.max(4, window.innerWidth - 60);
+      const maxT = Math.max(4, window.innerHeight - 40);
+      const nextL = Math.max(4, Math.min(maxL, Math.round(origL + dx)));
+      const nextT = Math.max(4, Math.min(maxT, Math.round(origT + dy)));
+      targetEl.style.left = `${nextL}px`;
+      targetEl.style.top = `${nextT}px`;
+    });
+    const endDrag = () => {
+      if (!dragging) return;
+      dragging = false;
+      handleEl.style.cursor = 'grab';
+      const left = Math.round(parseFloat(targetEl.style.left) || 14);
+      const top = Math.round(parseFloat(targetEl.style.top) || 14);
+      saveUiTheme({ [posKey]: { left, top } });
+    };
+    handleEl.addEventListener('pointerup', endDrag);
+    handleEl.addEventListener('pointercancel', endDrag);
+  }
+
+  function parseIcsDateToLocal(raw) {
+    const m = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})?(Z)?$/i.exec(String(raw || '').trim());
+    if (!m) return null;
+    if (m[7]) {
+      return new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6] || 0)));
+    }
+    return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6] || 0));
+  }
+
+  function parseIcsMeetEvents(icsText) {
+    // Розгортаємо перенесення довгих рядків RFC 5545
+    const unfolded = String(icsText || '').replace(/\r?\n[ \t]/g, '');
+    const blocks = unfolded.split(/BEGIN:VEVENT/i).slice(1);
+    const dayMap = { MO: 1, TU: 2, WE: 3, TH: 4, FR: 5, SA: 6, SU: 7 };
+    const meetRe = /https:\/\/meet\.google\.com\/[a-z]{3}-[a-z]{4}-[a-z]{3}/i;
+    const seen = new Set();
+    const results = [];
+
+    for (const rawBlock of blocks) {
+      const block = rawBlock.split(/END:VEVENT/i)[0] || '';
+      const lines = block.split(/\r?\n/);
+      let summary = '', dtstart = '', dtend = '', rrule = '', meetUrl = '';
+      for (const ln of lines) {
+        const idx = ln.indexOf(':');
+        if (idx === -1) continue;
+        const keyPart = ln.slice(0, idx).toUpperCase();
+        const val = ln.slice(idx + 1).trim();
+        const baseKey = keyPart.split(';')[0];
+        if (baseKey === 'SUMMARY') summary = val.replace(/\\,/g, ',').replace(/\\;/g, ';').replace(/\\n/gi, ' ').trim();
+        else if (baseKey === 'DTSTART') dtstart = val;
+        else if (baseKey === 'DTEND') dtend = val;
+        else if (baseKey === 'RRULE') rrule = val.toUpperCase();
+        else if (baseKey === 'X-GOOGLE-CONFERENCE' || baseKey === 'LOCATION' || baseKey === 'DESCRIPTION') {
+          if (!meetUrl) {
+            const um = meetRe.exec(val);
+            if (um) meetUrl = um[0];
+          }
+        }
+      }
+      if (!meetUrl || !dtstart) continue;
+      const startDate = parseIcsDateToLocal(dtstart);
+      if (!startDate || Number.isNaN(startDate.getTime())) continue;
+      const endDate = dtend ? parseIcsDateToLocal(dtend) : new Date(startDate.getTime() + 45 * 60000);
+      const startStr = `${String(startDate.getHours()).padStart(2, '0')}:${String(startDate.getMinutes()).padStart(2, '0')}`;
+      const endStr = `${String(endDate.getHours()).padStart(2, '0')}:${String(endDate.getMinutes()).padStart(2, '0')}`;
+
+      let days = [];
+      const byDayM = /BYDAY=([A-Z,]+)/.exec(rrule);
+      if (byDayM) {
+        days = byDayM[1].split(',').map(c => dayMap[c.slice(-2)]).filter(Boolean);
+      }
+      if (!days.length) {
+        const jsDay = startDate.getDay();
+        days = [jsDay === 0 ? 7 : jsDay];
+      }
+      const subject = summary || 'Урок Meet';
+      for (const day of days) {
+        const sig = `${day}|${startStr}|${meetUrl}|${subject.toLowerCase()}`;
+        if (seen.has(sig)) continue;
+        seen.add(sig);
+        results.push({ day, start: startStr, end: endStr, subject, url: meetUrl, week: 'ALL' });
+      }
+    }
+    return results.sort((a, b) => (a.day - b.day) || a.start.localeCompare(b.start));
+  }
+
   function applyUiTheme(theme = loadUiTheme()) {
     const scale = Math.max(65, Math.min(135, Number(theme.scale) || 100)) / 100;
     const op = Math.max(25, Math.min(100, Number(theme.opacity) || 90)) / 100;
@@ -3918,10 +4168,17 @@
 
     const host = STATE.panel;
     if (host) {
-      host.style.top = (c === 'tr' || c === 'tl') ? '14px' : 'auto';
-      host.style.bottom = (c === 'br' || c === 'bl') ? '14px' : 'auto';
-      host.style.left = (c === 'tl' || c === 'bl') ? '14px' : 'auto';
-      host.style.right = (c === 'tr' || c === 'br') ? '14px' : 'auto';
+      if (theme.panelPos && Number.isFinite(theme.panelPos.left) && Number.isFinite(theme.panelPos.top)) {
+        host.style.left = `${Math.max(4, Math.min(window.innerWidth - 60, theme.panelPos.left))}px`;
+        host.style.top = `${Math.max(4, Math.min(window.innerHeight - 40, theme.panelPos.top))}px`;
+        host.style.right = 'auto';
+        host.style.bottom = 'auto';
+      } else {
+        host.style.top = (c === 'tr' || c === 'tl') ? '14px' : 'auto';
+        host.style.bottom = (c === 'br' || c === 'bl') ? '14px' : 'auto';
+        host.style.left = (c === 'tl' || c === 'bl') ? '14px' : 'auto';
+        host.style.right = (c === 'tr' || c === 'br') ? '14px' : 'auto';
+      }
       const panelEl = host.shadowRoot ? host.shadowRoot.querySelector('.panel') : null;
       const islandEl = host.shadowRoot ? host.shadowRoot.querySelector('.quick-island') : null;
       const origin = `${(c === 'tl' || c === 'bl') ? 'left' : 'right'} ${(c === 'tr' || c === 'tl') ? 'top' : 'bottom'}`;
@@ -3976,6 +4233,12 @@
     // Apply matching theme to Quick-Answer HUD
     const hud = document.getElementById('meetmate-quick-hud');
     if (hud) {
+      if (theme.hudPos && Number.isFinite(theme.hudPos.left) && Number.isFinite(theme.hudPos.top)) {
+        hud.style.left = `${Math.max(4, Math.min(window.innerWidth - 60, theme.hudPos.left))}px`;
+        hud.style.top = `${Math.max(4, Math.min(window.innerHeight - 40, theme.hudPos.top))}px`;
+        hud.style.right = 'auto';
+        hud.style.bottom = 'auto';
+      }
       hud.style.transformOrigin = 'top left';
       hud.style.transform = `scale(${scale})`;
       hud.style.opacity = String(op);
@@ -4577,20 +4840,21 @@
       ].join('\n');
 
       const summary = await askGemini(prompt, framesToSend, {
-        thinkingLevel: 'low',
-        maxOutputTokens: 1800,
+        thinkingLevel: 'medium',
+        maxOutputTokens: 2200,
         maxPromptChars: CONFIG.MAX_SUMMARY_TRANSCRIPT_CHARS + 2500,
-        timeout: 35000,
+        timeout: 40000,
         systemInstruction: [
-          'Ти — шкільний помічник, який робить детальний, але легкий для читання конспект наприкінці уроку українською мовою.',
-          'Збережи всю корисну інформацію і зі слайдів презентації, і з пояснень учителя: формули, теореми, правила, ключові кроки розв’язання прикладів, важливі акценти та Д/з.',
-          'Пиши простими словами, структуровано, без вступної води. НЕ використовуй Markdown (жодних **, *, #, __) та LaTeX (жодних $, \\frac, \\cdot, \\approx) — пиши формули звичайними людськими символами (a/b, ×, ≈, √, ²). Якщо чогось немає в субтитрах чи на слайдах — не вигадуй.'
+          'Ти — відмінник і досвідчений репетитор, який пише цілісний, зв’язний і дуже зрозумілий конспект уроку українською мовою.',
+          'Головне — ЦІЛІСНІСТЬ: поєднуй думки в логічні короткі абзаци з плавними переходами, а не в рвані уривки слів. Чітко структуруй: 1) 📌 Тема та головна суть (2 речення), 2) 📖 Просте пояснення (як і ЧОМУ це працює), 3) 📐 Формули, правила, визначення, 4) ✏️ Розв’язані приклади крок за кроком, 5) ⭐ На що звернув увагу вчитель, 6) 🏠 Д/з.',
+          'БЕЗ Markdown (жодних **, *, #, __) та LaTeX (жодних $, \\frac, \\cdot, \\approx) — формули пиши звичайними символами (a/b, ×, ≈, √, ²). Нічого не вигадуй, спирайся лише на субтитри й слайди.'
         ].join(' ')
       });
 
       if (summary) {
         STATE.summarySentForCall = true;
         saveHomeworkFromSummary(subjectLabel, summary);
+        saveWeeklyNote(subjectLabel, summary);
         await sendTelegram(`📚 Конспект уроку (${subjectLabel}):\n\n${cleanReadableText(summary).slice(0, 3800)}`);
         if (manual) setStatus('Конспект надіслано в Telegram', 'active');
         return true;
@@ -4779,6 +5043,139 @@
 
   function lessonMatchesDayAndWeek(item, day, weekType) {
     return item.day === day && (!item.week || item.week === weekType);
+  }
+
+  // =========================================================================
+  // Тижневий архів конспектів (по предметах) + Нд-дайджест + скидання Пн 06:00 + експорт
+  // =========================================================================
+  function getIsoWeekKey(d = new Date()) {
+    // Зсув на 6 годин назад, щоб скидання відбувалось саме у понеділок о 06:00!
+    const shifted = new Date(d.getTime() - 6 * 3600 * 1000);
+    const utc = new Date(Date.UTC(shifted.getFullYear(), shifted.getMonth(), shifted.getDate()));
+    const dayNum = utc.getUTCDay() || 7;
+    utc.setUTCDate(utc.getUTCDate() + 4 - dayNum);
+    const yearStart = new Date(Date.UTC(utc.getUTCFullYear(), 0, 1));
+    const weekNo = Math.ceil((((utc - yearStart) / 86400000) + 1) / 7);
+    return `${utc.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
+  }
+
+  function loadWeeklyNotes() {
+    try {
+      const curWeek = getIsoWeekKey();
+      const raw = (typeof GM_getValue === 'function') ? GM_getValue('meetmate_weekly_notes', '') : localStorage.getItem('meetmate_weekly_notes');
+      const data = raw ? (typeof raw === 'string' ? JSON.parse(raw) : raw) : null;
+      if (!data || data.weekKey !== curWeek || typeof data.subjects !== 'object') {
+        // Понеділок після 06:00 -> автоматичне очищення минулого тижня!
+        const fresh = { weekKey: curWeek, subjects: {}, digestSent: false };
+        saveWeeklyNotes(fresh);
+        return fresh;
+      }
+      return data;
+    } catch (_) {
+      return { weekKey: getIsoWeekKey(), subjects: {}, digestSent: false };
+    }
+  }
+
+  function saveWeeklyNotes(data) {
+    try {
+      const s = JSON.stringify(data);
+      if (typeof GM_setValue === 'function') GM_setValue('meetmate_weekly_notes', s);
+      else localStorage.setItem('meetmate_weekly_notes', s);
+    } catch (_) {}
+  }
+
+  function saveWeeklyNote(subjectLabel, summaryText) {
+    const clean = cleanReadableText(summaryText || '').trim();
+    if (!clean || clean.length < 15) return;
+    const store = loadWeeklyNotes();
+    const subj = String(subjectLabel || 'Загальний урок').trim() || 'Загальний урок';
+    if (!Array.isArray(store.subjects[subj])) store.subjects[subj] = [];
+    const now = new Date();
+    const dateStr = now.toLocaleDateString('uk-UA', { weekday: 'short', day: '2-digit', month: '2-digit' });
+    const timeStr = now.toLocaleTimeString('uk-UA', { hour: '2-digit', minute: '2-digit' });
+    store.subjects[subj].push({ date: dateStr, time: timeStr, text: clean.slice(0, 6000) });
+    if (store.subjects[subj].length > 15) store.subjects[subj] = store.subjects[subj].slice(-15);
+    saveWeeklyNotes(store);
+  }
+
+  function formatWeeklyNotesText(store = loadWeeklyNotes()) {
+    const entries = Object.entries(store.subjects || {}).filter(([, arr]) => Array.isArray(arr) && arr.length);
+    if (!entries.length) return '📚 За цей тиждень конспектів поки немає.';
+    const out = [`📚 Конспекти за тиждень (${store.weekKey})`, ''];
+    for (const [subj, items] of entries) {
+      out.push(`═══ ${subj} (${items.length}) ═══`);
+      for (const it of items) {
+        out.push(`— ${it.date} ${it.time} —`);
+        out.push(it.text);
+        out.push('');
+      }
+    }
+    return out.join('\n').trim();
+  }
+
+  function formatWeeklyNotesMarkdown(store = loadWeeklyNotes()) {
+    const entries = Object.entries(store.subjects || {}).filter(([, arr]) => Array.isArray(arr) && arr.length);
+    const out = [`# Конспекти MeetMate (${store.weekKey})`, ''];
+    if (!entries.length) return out.concat('Поки порожньо.').join('\n');
+    for (const [subj, items] of entries) {
+      out.push(`## ${subj}`);
+      for (const it of items) {
+        out.push(`### ${it.date} · ${it.time}`);
+        out.push(it.text);
+        out.push('');
+      }
+    }
+    return out.join('\n');
+  }
+
+  function escapeHtmlForExport(s) {
+    return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  function formatWeeklyNotesHtml(store = loadWeeklyNotes()) {
+    const entries = Object.entries(store.subjects || {}).filter(([, arr]) => Array.isArray(arr) && arr.length);
+    const sections = entries.length
+      ? entries.map(([subj, items]) => `
+        <section class="subj">
+          <h2>${escapeHtmlForExport(subj)} <span>(${items.length})</span></h2>
+          ${items.map(it => `<article class="lesson"><div class="meta">${escapeHtmlForExport(it.date)} · ${escapeHtmlForExport(it.time)}</div><pre>${escapeHtmlForExport(it.text)}</pre></article>`).join('')}
+        </section>`).join('')
+      : '<p>За цей тиждень конспектів поки немає.</p>';
+    return `<!doctype html><html lang="uk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Конспекти MeetMate ${escapeHtmlForExport(store.weekKey)}</title><style>body{margin:0;padding:24px;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#f8fafc;color:#0f172a;line-height:1.55}.wrap{max-width:860px;margin:0 auto}h1{margin:0 0 6px;font-size:26px}.sub{color:#64748b;margin-bottom:20px;font-size:14px}.subj{background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:18px;margin-bottom:16px;box-shadow:0 2px 10px rgba(0,0,0,0.04)}h2{margin:0 0 12px;font-size:20px;color:#1d4ed8}h2 span{font-size:14px;color:#64748b;font-weight:500}.lesson{border-top:1px solid #f1f5f9;padding-top:12px;margin-top:12px}.lesson:first-of-type{border-top:0;padding-top:0;margin-top:0}.meta{font-size:12px;font-weight:700;color:#475569;margin-bottom:6px}pre{margin:0;white-space:pre-wrap;font-family:inherit;font-size:14.5px}</style></head><body><div class="wrap"><h1>📚 Конспекти за тиждень</h1><div class="sub">Тиждень: ${escapeHtmlForExport(store.weekKey)} • Зібрано MeetMate</div>${sections}</div></body></html>`;
+  }
+
+  function downloadWeeklyNotes(format = 'html') {
+    const store = loadWeeklyNotes();
+    let content = '', mime = 'text/plain;charset=utf-8', ext = 'txt';
+    if (format === 'html') { content = formatWeeklyNotesHtml(store); mime = 'text/html;charset=utf-8'; ext = 'html'; }
+    else if (format === 'md') { content = formatWeeklyNotesMarkdown(store); mime = 'text/markdown;charset=utf-8'; ext = 'md'; }
+    else { content = formatWeeklyNotesText(store); }
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `meetmate_notes_${store.weekKey}.${ext}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+  }
+
+  async function maybeSendSundayWeeklyDigest() {
+    const now = new Date();
+    // Неділя після 19:00 — відправляємо повний тижневий конспект у Telegram (1 раз на тиждень)
+    if (now.getDay() !== 0 || now.getHours() < 19) return;
+    const store = loadWeeklyNotes();
+    if (store.digestSent) return;
+    const hasAny = Object.values(store.subjects || {}).some(arr => Array.isArray(arr) && arr.length > 0);
+    if (!hasAny) return;
+    store.digestSent = true;
+    saveWeeklyNotes(store);
+    const text = formatWeeklyNotesText(store);
+    const chunkSize = 3700;
+    for (let i = 0; i < text.length; i += chunkSize) {
+      await sendTelegram(text.slice(i, i + chunkSize));
+    }
   }
 
   // --- Одноразові уроки (автоматично видаляються після закінчення дня) ---
@@ -5074,6 +5471,7 @@
     maybeEnableCaptions();
     runSelfCheckIfNeeded();
     saveTranscriptBackup(false);
+    void maybeSendSundayWeeklyDigest();
     checkAutoLeave();
     pollTelegramCommands();
     syncQuickIslandButtons();
