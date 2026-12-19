@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      1.8.3
+// @version      1.8.4
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @run-at       document-idle
@@ -1394,6 +1394,7 @@
       otSubj.value = '';
       renderOtList();
       schedStatus.textContent = '✅ Додано одноразовий урок — видалиться сам!';
+      void syncScheduleToCloud(true);
     });
     otRow.append(otSubj, otTime, otUrl, otAddBtn);
     otBox.append(otLbl, otRow, otList);
@@ -1595,6 +1596,7 @@
       } catch (_) {}
       renderVisualSched();
       schedStatus.textContent = `✅ Додано ${added} уроків із Google Календаря!`;
+      void syncScheduleToCloud(true);
     });
 
     icsBody.append(icsHint, icsUrlRow, icsFileLbl, icsList, icsApplyBtn);
@@ -2123,7 +2125,7 @@
       const allowRu = lp.cmdLang === 'both' || lp.cmdLang === 'ru';
 
       // 0. Підключитись до уроку за назвою чи сленгом («подключись к матеше», «зайди на укр яз»)
-      const joinNat = /(?:подключис[ья]|підключ(?:ис[ья]|іть)|зайди|підєднайс[яь]|присоединис[ья]|открой\s+урок|відкрий\s+урок)\s+(?:к|на|до|в|у)?\s*(?:урок[уа]?\s+)?([\p{L}\p{N}\s]+)$/iu.exec(text);
+      const joinNat = /(?:подключи(?:с[ья]|ть)|підключ(?:ис[ья]|ити|іть)|зайди|підєднайс[яь]|присоединис[ья]|открой\s+урок|відкрий\s+урок)\s+(?:к|на|до|в|у)?\s*(?:урок[уа]?\s+)?([\p{L}\p{N}\s]+)$/iu.exec(text);
       if (joinNat && joinNat[1] && !/^(?:чат|меню|админ|адмін|микро|мікро)/i.test(joinNat[1].trim())) {
         await handleJoinLessonRequest(joinNat[1].trim());
         return;
@@ -5323,6 +5325,21 @@
     return out;
   }
 
+  async function syncScheduleToCloud(force = false) {
+    if (!isCloudMode()) return false;
+    const now = NOW();
+    if (!force && STATE.lastSchedSyncAt && now - STATE.lastSchedSyncAt < 5 * 60 * 1000) return false;
+    STATE.lastSchedSyncAt = now;
+    try {
+      const lessons = getUniqueScheduledLessons();
+      if (!lessons.length) return false;
+      const res = await cloudPost('/api/syncSchedule', { lessons }, 10000);
+      return Boolean(res && res.ok);
+    } catch (_) {
+      return false;
+    }
+  }
+
   function findMatchingLessonsByQuery(rawQuery) {
     const q = String(rawQuery || '').toLocaleLowerCase('uk-UA').replace(/[^\p{L}\p{N}\s]/gu, ' ').trim();
     if (!q) return [];
@@ -5800,6 +5817,7 @@
     runSelfCheckIfNeeded();
     saveTranscriptBackup(false);
     void maybeSendSundayWeeklyDigest();
+    void syncScheduleToCloud(false);
     checkAutoLeave();
     pollTelegramCommands();
     syncQuickIslandButtons();
