@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      1.6.7
+// @version      1.6.8
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @run-at       document-idle
@@ -1246,10 +1246,31 @@
     const otList = document.createElement('div');
     otList.style.cssText = 'font-size:11.5px;color:#cbd5e1;';
     const renderOtList = () => {
+      while (otList.firstChild) otList.removeChild(otList.firstChild);
       const items = loadOneTimeLessons();
-      otList.textContent = items.length
-        ? 'Сьогодні/далі: ' + items.map(x => `${x.subject} о ${x.start}`).join(' • ')
-        : 'Одноразових уроків немає.';
+      if (!items.length) {
+        otList.textContent = 'Одноразових уроків немає.';
+        return;
+      }
+      items.forEach((x, idx) => {
+        const r = document.createElement('div');
+        r.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:6px;padding:3px 6px;margin-top:3px;border-radius:7px;background:rgba(255,255,255,0.06);';
+        const info = document.createElement('span');
+        info.textContent = `${x.start} • ${x.subject}`;
+        const del = document.createElement('button');
+        del.type = 'button';
+        del.textContent = '🗑';
+        del.title = 'Видалити разовий урок';
+        del.style.cssText = 'border:0;background:rgba(239,68,68,0.28);color:#fecaca;border-radius:6px;padding:2px 6px;cursor:pointer;font-size:11px;';
+        del.addEventListener('click', () => {
+          const cur = loadOneTimeLessons();
+          cur.splice(idx, 1);
+          saveOneTimeLessons(cur);
+          renderOtList();
+        });
+        r.append(info, del);
+        otList.appendChild(r);
+      });
     };
     renderOtList();
     otAddBtn.addEventListener('click', () => {
@@ -1270,8 +1291,97 @@
     otRow.append(otSubj, otTime, otUrl, otAddBtn);
     otBox.append(otLbl, otRow, otList);
 
+    // Візуальний список уроків з фільтром по днях тижня та кнопкою 🗑
+    const visualSchedBox = document.createElement('div');
+    visualSchedBox.style.cssText = 'border:1px solid rgba(255,255,255,0.14);border-radius:10px;padding:8px;background:rgba(255,255,255,0.03);display:flex;flex-direction:column;gap:6px;';
+    const dayPills = document.createElement('div');
+    dayPills.style.cssText = 'display:flex;flex-wrap:wrap;gap:4px;';
+    const visualList = document.createElement('div');
+    visualList.style.cssText = 'max-height:190px;overflow:auto;display:flex;flex-direction:column;gap:4px;';
+    const dayLabels = { 0: 'Всі', 1: 'Пн', 2: 'Вт', 3: 'Ср', 4: 'Чт', 5: 'Пт', 6: 'Сб', 7: 'Нд' };
+    let activeDayFilter = 0;
+
+    const renderVisualSched = () => {
+      while (visualList.firstChild) visualList.removeChild(visualList.firstChild);
+      const parsed = (CONFIG.LESSON_SCHEDULE || []).map((item, idx) => ({ item, idx }));
+      const filtered = parsed.filter(({ item }) => !activeDayFilter || Number(item.day) === activeDayFilter);
+      filtered.sort((a, b) => (Number(a.item.day) - Number(b.item.day)) || String(a.item.start || '').localeCompare(String(b.item.start || '')));
+      if (!filtered.length) {
+        const empty = document.createElement('div');
+        empty.style.cssText = 'font-size:11.5px;color:#94a3b8;padding:4px;';
+        empty.textContent = 'На цей день уроків поки немає.';
+        visualList.appendChild(empty);
+        return;
+      }
+      for (const { item, idx } of filtered) {
+        const row = document.createElement('div');
+        row.style.cssText = 'display:flex;align-items:center;gap:6px;padding:4px 6px;border-radius:7px;background:rgba(15,23,42,0.75);border:1px solid rgba(255,255,255,0.08);font-size:11.5px;';
+        const timeTag = document.createElement('span');
+        timeTag.style.cssText = 'color:#93c5fd;font-weight:700;min-width:56px;';
+        timeTag.textContent = `${dayLabels[Number(item.day)] || '?'} ${item.start || ''}`;
+        const subj = document.createElement('span');
+        subj.style.cssText = 'flex:1;color:#f8fafc;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+        const wk = item.week === 'A' || item.week === 'B' ? ` [${item.week}]` : '';
+        subj.textContent = `${item.subject || 'Урок'}${wk}`;
+        const openBtn = document.createElement('button');
+        openBtn.type = 'button';
+        openBtn.textContent = '🔗';
+        openBtn.title = 'Відкрити посилання';
+        openBtn.style.cssText = 'border:0;background:rgba(59,130,246,0.28);color:#bfdbfe;border-radius:6px;padding:2px 6px;cursor:pointer;font-size:11px;';
+        openBtn.addEventListener('click', () => { if (item.url) window.open(item.url, '_blank'); });
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.textContent = '🗑';
+        delBtn.title = 'Видалити урок';
+        delBtn.style.cssText = 'border:0;background:rgba(239,68,68,0.28);color:#fecaca;border-radius:6px;padding:2px 6px;cursor:pointer;font-size:11px;';
+        delBtn.addEventListener('click', () => {
+          CONFIG.LESSON_SCHEDULE.splice(idx, 1);
+          try {
+            if (typeof saveUserSettings === 'function') {
+              const s = typeof loadUserSettings === 'function' ? loadUserSettings() : {};
+              s.LESSON_SCHEDULE = CONFIG.LESSON_SCHEDULE;
+              saveUserSettings(s);
+            }
+          } catch (_) {}
+          try { if (typeof schedArea !== 'undefined' && typeof scheduleToText === 'function') schedArea.value = scheduleToText(CONFIG.LESSON_SCHEDULE); } catch (_) {}
+          renderVisualSched();
+          schedStatus.textContent = '🗑 Урок видалено з розкладу.';
+        });
+        row.append(timeTag, subj, openBtn, delBtn);
+        visualList.appendChild(row);
+      }
+    };
+
+    const pillBtns = [];
+    for (const d of [0, 1, 2, 3, 4, 5, 6, 7]) {
+      const pb = document.createElement('button');
+      pb.type = 'button';
+      pb.textContent = dayLabels[d];
+      pb.style.cssText = 'border:1px solid rgba(255,255,255,0.18);border-radius:99px;padding:2px 9px;font-size:11px;font-weight:700;cursor:pointer;background:' + (d === 0 ? '#3b82f6' : 'rgba(255,255,255,0.08)') + ';color:#fff;';
+      pb.addEventListener('click', () => {
+        activeDayFilter = d;
+        pillBtns.forEach((b, i) => { b.style.background = i === d ? '#3b82f6' : 'rgba(255,255,255,0.08)'; });
+        renderVisualSched();
+      });
+      pillBtns.push(pb);
+      dayPills.appendChild(pb);
+    }
+    visualSchedBox.append(dayPills, visualList);
+    renderVisualSched();
+
+    // Згорнутий блок для масового текстового редагування / імпорту .txt / фото
+    const rawSchedDetails = document.createElement('details');
+    rawSchedDetails.style.cssText = 'border:1px solid rgba(255,255,255,0.14);border-radius:10px;padding:8px;background:rgba(255,255,255,0.02);';
+    const rawSchedSummary = document.createElement('summary');
+    rawSchedSummary.textContent = '📝 Масове редагування (текст / імпорт .txt / фото)';
+    rawSchedSummary.style.cssText = 'cursor:pointer;font-size:12px;font-weight:700;color:#cbd5e1;user-select:none;';
+    const rawSchedBody = document.createElement('div');
+    rawSchedBody.style.cssText = 'display:flex;flex-direction:column;gap:6px;margin-top:8px;';
+    rawSchedBody.append(linksLabel, linksBtns, schedLabel, weekAnchorRow, weekAnchorHint, importBtns);
+    rawSchedDetails.append(rawSchedSummary, rawSchedBody);
+
     schedCard.append(
-      schedTitle, otBox, linksLabel, linksBtns, schedLabel, weekAnchorRow, weekAnchorHint, addRow, importBtns, schedStatus, schedActions
+      schedTitle, otBox, visualSchedBox, addRow, rawSchedDetails, schedStatus, schedActions
     );
     schedModal.appendChild(schedCard);
 
