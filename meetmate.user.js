@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      1.8.1
+// @version      1.8.2
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @run-at       document-idle
@@ -2103,46 +2103,88 @@
       }
       return;
     }
-    // Звичайна мова БЕЗ слеша (команди зі слешем працюють як і раніше!)
+    // Мовне меню через /lang або /мова
+    if (/^\/(?:lang|мова|язык)(?:\s|$)/i.test(text)) {
+      await sendTelegram('🌐 Налаштування мови (натисни кнопку, щоб перемкнути):', { reply_markup: getLangKeyboard() });
+      return;
+    }
+
+    // Гнучкий розпізнавач живої мови (УКР + РУС, БЕЗ запам’ятовування точних фраз!)
     if (!text.startsWith('/')) {
-      const sayNatural = /^(?:напиши|скажи|відправ|отправь|передай)\s+(?:в|у)\s+чат(?:\s+meet)?\s*(?:,|:|що|что)?\s+([\s\S]+)$/i.exec(text);
-      if (sayNatural && sayNatural[1]) {
-        const msgBody = stripOuterQuotes(sayNatural[1]);
-        const ok = await sendDirectChatMessage(msgBody);
-        await sendTelegram(ok ? `💬 Написав у чат Meet:\n«${msgBody}»` : '❌ Не вдалося знайти поле чату Meet.');
+      const lp = loadLangPrefs();
+      const allowUk = lp.cmdLang === 'both' || lp.cmdLang === 'uk';
+      const allowRu = lp.cmdLang === 'both' || lp.cmdLang === 'ru';
+
+      // 1. Написати в чат Meet (працює з «в чат» і без нього!)
+      const sayRe = /(?:^|\s)(?:напиши|скажи|отправь|відправ|передай|напечатай|надрукуй|черкни)(?:\s+(?:в|у)\s+(?:чат|мит|міт|meet))?(?:\s*,?\s*(?:що|что|:))?\s+([\s\S]+)$/i;
+      const sayM = sayRe.exec(text);
+      if (sayM && sayM[1] && !/^(?:конспект|дз|домашк|меню|помощь|допомог|експорт|экспорт|файл)/i.test(sayM[1].trim())) {
+        const rawBody = stripOuterQuotes(sayM[1].trim());
+        const finalBody = await translateIfNeededForChat(rawBody);
+        const ok = await sendDirectChatMessage(finalBody);
+        await sendTelegram(ok ? `💬 Написав у чат Meet:\n«${finalBody}»` : '❌ Не вдалося знайти поле чату Meet.');
         return;
       }
-      if (/^(?:підніми|подними|опусти)\s+руку$/i.test(text)) {
+
+      // 2. Меню / допомога
+      if (/(?:меню|команд[иы]|помощ|допомог|що ти вмієш|что ты умеешь)/i.test(text) && !/адмін|админ/i.test(text)) {
+        await handleTelegramTextCommand('/menu');
+        return;
+      }
+
+      // 3. Мова
+      if (/(?:мова|язык|поменяй язык|зміни мову)/i.test(text)) {
+        await sendTelegram('🌐 Налаштування мови (натисни кнопку, щоб перемкнути):', { reply_markup: getLangKeyboard() });
+        return;
+      }
+
+      // 4. Рука
+      if (/(?:подними|підніми|опусти|руку|рука)/i.test(text)) {
         await handleTelegramTextCommand('/рука');
         return;
       }
-      if (/^(?:відкрий|открой)\s+чат(?:\s+meet)?$/i.test(text)) {
+
+      // 5. Відкрити чат
+      if (/(?:відкрий|открой|покажи).{0,10}чат/i.test(text)) {
         await handleTelegramTextCommand('/openchat');
         return;
       }
-      if (/^(?:зроби|сделай|скинь|дай)\s+конспект(?:\s+за\s+(?:тиждень|неделю))?$/i.test(text)) {
-        await handleTelegramTextCommand(/тиждень|неделю/i.test(text) ? '/week' : '/конспект');
-        return;
-      }
-      if (/^(?:експорт|экспорт|скачати|скачать|скинь\s+файл)(?:\s+конспект[а-яіїєґ]*)?(?:\s+(html|md|txt))?$/i.test(text)) {
-        const fmt = (RegExp.$1 || 'html').toLowerCase();
+
+      // 6. Експорт файлом
+      if (/(?:експорт|экспорт|скачати|скачать|скинь\s+файл|отправь\s+файл|вигрузи|выгрузи)/i.test(text)) {
+        const fmt = /\bmd\b|markdown/i.test(text) ? 'md' : (/\btxt\b|текст/i.test(text) ? 'txt' : 'html');
         await sendTelegramDocument(fmt);
         return;
       }
-      if (/^(?:що|что)\s+(?:було|было)(?:\s+(?:щойно|только\s+что|на\s+уроці))?$/i.test(text)) {
+
+      // 7. Конспект тижня або поточного уроку
+      if (/(?:конспект|підсумок|итог|саммари|запиши\s+урок)/i.test(text)) {
+        const isWeek = (allowUk && /тиждень|тижня|усі|всі/i.test(text)) || (allowRu && /недел|все/i.test(text));
+        await handleTelegramTextCommand(isWeek ? '/week' : '/конспект');
+        return;
+      }
+
+      // 8. Що було щойно
+      if (/(?:що\s+було|что\s+было|пропустив|пропустил|про\s+що\s+мова|о\s+ч[её]м\s+речь|перескаж)/i.test(text)) {
         await handleTelegramTextCommand('/recap');
         return;
       }
-      if (/^(?:яке|какое|что\s+по|що\s+по)\s*(?:дз|д\/з|домашк[а-яіїєґ]*)\??$/i.test(text)) {
+
+      // 9. Д/з
+      if (/(?:\bдз\b|д\/з|домашк|домашн[єе]|що\s+задали|что\s+задали)/i.test(text)) {
         await handleTelegramTextCommand('/hw');
         return;
       }
-      if (/^(?:вийди|выйди|закрий\s+урок|закрой\s+урок)(?:\s+(?:з|из)\s+(?:уроку|урока|meet|міту|дзвінка))?$/i.test(text)) {
-        await handleTelegramTextCommand('/leave');
+
+      // 10. Вирішити з екрана
+      if (/(?:екран|экран|виріши|реши|розв.?яж|підкажи|подскажи|допоможи|помоги)/i.test(text)) {
+        await handleTelegramTextCommand('/ask');
         return;
       }
-      if (/^(?:допоможи|помоги|виріши|реши)(?:\s+(?:з|с)\s+(?:екрана|экрана))?$/i.test(text)) {
-        await handleTelegramTextCommand('/ask');
+
+      // 11. Вийти з уроку
+      if (/(?:вийди|выйди|покинь|закрий\s+урок|закрой\s+урок|вимкни\s+урок|выключи\s+урок|виходь|уходи)/i.test(text)) {
+        await handleTelegramTextCommand('/leave');
         return;
       }
     }
@@ -2419,6 +2461,7 @@
                 { text: '📝 Д/з', callback_data: 'hw_now' }
               ],
               [
+                { text: '🌐 Мова / Язык', callback_data: 'open_lang_menu' },
                 { text: '🚪 Вийти з уроку', callback_data: 'leave_call_now' }
               ]
             ]
@@ -2497,6 +2540,18 @@
               runBg(() => handleTelegramTextCommand('/конспект'));
             } else if (cq.data === 'hw_now') {
               runBg(() => handleTelegramTextCommand('/hw'));
+            } else if (cq.data === 'open_lang_menu') {
+              await sendTelegram('🌐 Налаштування мови (натисни кнопку, щоб перемкнути):', { reply_markup: getLangKeyboard() });
+            } else if (cq.data === 'lang_chat_toggle') {
+              const cur = loadLangPrefs();
+              const next = saveLangPrefs({ chatLang: cur.chatLang === 'uk' ? 'ru' : 'uk' });
+              await sendTelegram(`✅ Мову повідомлень у чат Meet змінено на: ${next.chatLang === 'uk' ? '🇺🇦 УКР' : '🇷🇺 РУС'}`, { reply_markup: getLangKeyboard() });
+            } else if (cq.data === 'lang_cmd_toggle') {
+              const cur = loadLangPrefs();
+              const order = { both: 'uk', uk: 'ru', ru: 'both' };
+              const next = saveLangPrefs({ cmdLang: order[cur.cmdLang] || 'both' });
+              const lbl = next.cmdLang === 'uk' ? '🇺🇦 УКР' : (next.cmdLang === 'ru' ? '🇷🇺 РУС' : '🇺🇦+🇷🇺');
+              await sendTelegram(`✅ Мову команд змінено на: ${lbl}`, { reply_markup: getLangKeyboard() });
             } else if (cq.data === 'exp_html' || cq.data === 'exp_md' || cq.data === 'exp_txt') {
               const fmt = cq.data.slice(4);
               runBg(() => sendTelegramDocument(fmt));
@@ -5217,6 +5272,66 @@
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1500);
+  }
+
+  // =========================================================================
+  // Налаштування мови в Telegram: (1) мова повідомлень у чат Meet, (2) мова команд
+  // =========================================================================
+  function loadLangPrefs() {
+    try {
+      const raw = (typeof GM_getValue === 'function') ? GM_getValue('meetmate_lang_prefs', '') : localStorage.getItem('meetmate_lang_prefs');
+      if (raw) {
+        const p = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        return {
+          chatLang: p.chatLang === 'ru' ? 'ru' : 'uk',
+          cmdLang: p.cmdLang === 'ru' ? 'ru' : (p.cmdLang === 'uk' ? 'uk' : 'both')
+        };
+      }
+    } catch (_) {}
+    return { chatLang: 'uk', cmdLang: 'both' };
+  }
+  function saveLangPrefs(patch) {
+    const next = { ...loadLangPrefs(), ...patch };
+    try {
+      const s = JSON.stringify(next);
+      if (typeof GM_setValue === 'function') GM_setValue('meetmate_lang_prefs', s);
+      else localStorage.setItem('meetmate_lang_prefs', s);
+    } catch (_) {}
+    return next;
+  }
+  function getLangKeyboard() {
+    const p = loadLangPrefs();
+    const chatLabel = p.chatLang === 'uk' ? '💬 В чат: 🇺🇦 УКР' : '💬 В чат: 🇷🇺 РУС';
+    const cmdLabel = p.cmdLang === 'uk' ? '⌨️ Команди: 🇺🇦 УКР' : (p.cmdLang === 'ru' ? '⌨️ Команди: 🇷🇺 РУС' : '⌨️ Команди: 🇺🇦+🇷🇺');
+    return {
+      inline_keyboard: [[
+        { text: chatLabel, callback_data: 'lang_chat_toggle' },
+        { text: cmdLabel, callback_data: 'lang_cmd_toggle' }
+      ]]
+    };
+  }
+  async function translateIfNeededForChat(text) {
+    const p = loadLangPrefs();
+    const clean = String(text || '').trim();
+    if (!clean) return '';
+    // If target is Ukrainian and text has clear Russian-only letters/words, translate quickly via groq-fast!
+    const looksRu = /[ыэёъ]/i.test(clean) || /\b(?:у меня|проблемы|привет|спасибо|сейчас|извините|не работает|микрофон|подождите|секунду|хорошо|понял|здесь|тут я)\b/i.test(clean);
+    const looksUk = /[іїєґ]/i.test(clean) || /\b(?:у мене|проблеми|привіт|дякую|зараз|вибачте|не працює|мікро|зачекайте|секунду|добре|зрозумів)\b/i.test(clean);
+    const needTranslate = (p.chatLang === 'uk' && looksRu) || (p.chatLang === 'ru' && looksUk);
+    if (!needTranslate) return clean;
+    const targetName = p.chatLang === 'uk' ? 'українську' : 'російську';
+    try {
+      const tr = await askGemini(`Переклади коротке повідомлення для шкільного чату на ${targetName} мову. Відповідай ЛИШЕ перекладом без лапок і коментарів:\n${clean}`, null, {
+        fast: true,
+        thinkingLevel: 'low',
+        maxOutputTokens: 120,
+        timeout: 4500,
+        systemInstruction: 'Ти миттєвий перекладач. Повертай ТІЛЬКИ готовий переклад.'
+      });
+      return tr ? stripOuterQuotes(tr.trim()) : clean;
+    } catch (_) {
+      return clean;
+    }
   }
 
   async function sendTelegramDocument(format = 'html') {
