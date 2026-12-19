@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      1.8.2
+// @version      1.8.3
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @run-at       document-idle
@@ -2103,6 +2103,13 @@
       }
       return;
     }
+    // Підключення до уроку за назвою: /join математика
+    const joinSlash = /^\/(?:join|підключ[а-яіїєґ]*|подключ[а-яіїєґ]*)(?:\s+(.+))?$/i.exec(text);
+    if (joinSlash) {
+      await handleJoinLessonRequest(joinSlash[1] || '');
+      return;
+    }
+
     // Мовне меню через /lang або /мова
     if (/^\/(?:lang|мова|язык)(?:\s|$)/i.test(text)) {
       await sendTelegram('🌐 Налаштування мови (натисни кнопку, щоб перемкнути):', { reply_markup: getLangKeyboard() });
@@ -2114,6 +2121,13 @@
       const lp = loadLangPrefs();
       const allowUk = lp.cmdLang === 'both' || lp.cmdLang === 'uk';
       const allowRu = lp.cmdLang === 'both' || lp.cmdLang === 'ru';
+
+      // 0. Підключитись до уроку за назвою чи сленгом («подключись к матеше», «зайди на укр яз»)
+      const joinNat = /(?:подключис[ья]|підключ(?:ис[ья]|іть)|зайди|підєднайс[яь]|присоединис[ья]|открой\s+урок|відкрий\s+урок)\s+(?:к|на|до|в|у)?\s*(?:урок[уа]?\s+)?([\p{L}\p{N}\s]+)$/iu.exec(text);
+      if (joinNat && joinNat[1] && !/^(?:чат|меню|админ|адмін|микро|мікро)/i.test(joinNat[1].trim())) {
+        await handleJoinLessonRequest(joinNat[1].trim());
+        return;
+      }
 
       // 1. Написати в чат Meet (працює з «в чат» і без нього!)
       const sayRe = /(?:^|\s)(?:напиши|скажи|отправь|відправ|передай|напечатай|надрукуй|черкни)(?:\s+(?:в|у)\s+(?:чат|мит|міт|meet))?(?:\s*,?\s*(?:що|что|:))?\s+([\s\S]+)$/i;
@@ -2461,7 +2475,10 @@
                 { text: '📝 Д/з', callback_data: 'hw_now' }
               ],
               [
-                { text: '🌐 Мова / Язык', callback_data: 'open_lang_menu' },
+                { text: '🚀 До уроку', callback_data: 'open_join_menu' },
+                { text: '🌐 Мова / Язык', callback_data: 'open_lang_menu' }
+              ],
+              [
                 { text: '🚪 Вийти з уроку', callback_data: 'leave_call_now' }
               ]
             ]
@@ -2540,6 +2557,17 @@
               runBg(() => handleTelegramTextCommand('/конспект'));
             } else if (cq.data === 'hw_now') {
               runBg(() => handleTelegramTextCommand('/hw'));
+            } else if (cq.data === 'open_join_menu') {
+              runBg(() => handleJoinLessonRequest(''));
+            } else if (typeof cq.data === 'string' && /^join_idx:(\d+)$/.test(cq.data)) {
+              const idx = Number(cq.data.split(':')[1]);
+              const chosen = Array.isArray(STATE.joinChoices) ? STATE.joinChoices[idx] : null;
+              if (chosen && chosen.url) {
+                await sendTelegram(`🚀 Підключаюсь до «${chosen.subject}»…`);
+                window.location.assign(chosen.url);
+              } else {
+                await sendTelegram('⚠️ Список застарів — натисни «🚀 До уроку» ще раз.');
+              }
             } else if (cq.data === 'open_lang_menu') {
               await sendTelegram('🌐 Налаштування мови (натисни кнопку, щоб перемкнути):', { reply_markup: getLangKeyboard() });
             } else if (cq.data === 'lang_chat_toggle') {
@@ -5277,6 +5305,103 @@
   // =========================================================================
   // Налаштування мови в Telegram: (1) мова повідомлень у чат Meet, (2) мова команд
   // =========================================================================
+  // =========================================================================
+  // Підключення до уроку за назвою або сленгом з Telegram (матеша -> Алгебра + Геометрія)
+  // =========================================================================
+  function getUniqueScheduledLessons() {
+    const all = [...loadOneTimeLessons(), ...(CONFIG.LESSON_SCHEDULE || [])];
+    const seen = new Set();
+    const out = [];
+    for (const item of all) {
+      if (!item || !item.url || !isValidMeetUrl(item.url)) continue;
+      const subj = String(item.subject || 'Урок').trim();
+      const key = `${subj.toLocaleLowerCase('uk-UA')}|${item.url}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ subject: subj, url: item.url });
+    }
+    return out;
+  }
+
+  function findMatchingLessonsByQuery(rawQuery) {
+    const q = String(rawQuery || '').toLocaleLowerCase('uk-UA').replace(/[^\p{L}\p{N}\s]/gu, ' ').trim();
+    if (!q) return [];
+    const aliases = [
+      { test: /(матеш|матем|мат\b)/i, targets: ['алгебр', 'геометр', 'матем'] },
+      { test: /(алгебр)/i, targets: ['алгебр'] },
+      { test: /(геометр)/i, targets: ['геометр'] },
+      { test: /(укр\s*(?:літ|лит)|українськ[а-яіїєґ]*\s*літ)/i, targets: ['українська літ', 'укр. літ', 'укр літ'] },
+      { test: /(укр\s*(?:яз|мов)|укра[їи]н|мов[аиіу])/i, targets: ['українська мов', 'укр. мов', 'укр мов'], exclude: ['істор'] },
+      { test: /(англ|ингл|інгл|english)/i, targets: ['англ', 'english'] },
+      { test: /(істор|истор)/i, targets: ['істор'] },
+      { test: /(фіз|физ)/i, targets: ['фіз'] },
+      { test: /(хім|хим)/i, targets: ['хім'] },
+      { test: /(біол|биол)/i, targets: ['біол'] },
+      { test: /(геогр)/i, targets: ['геогр'] },
+      { test: /(інформ|информ)/i, targets: ['інформ'] },
+      { test: /(літер|литер|литр)/i, targets: ['літер'] },
+      { test: /(зарубіж|зарубеж)/i, targets: ['зарубіж'] },
+      { test: /(фізк|физк)/i, targets: ['фізич', 'фізк'] },
+      { test: /(мистец|искус)/i, targets: ['мистец'] },
+      { test: /(інжен|технол|труд)/i, targets: ['технол'] },
+      { test: /(прав)/i, targets: ['прав'] }
+    ];
+    let targetStems = [q];
+    let excludeStems = [];
+    for (const a of aliases) {
+      if (a.test.test(q)) {
+        targetStems = a.targets;
+        excludeStems = a.exclude || [];
+        break;
+      }
+    }
+    const lessons = getUniqueScheduledLessons();
+    return lessons.filter(l => {
+      const s = l.subject.toLocaleLowerCase('uk-UA');
+      if (excludeStems.some(ex => s.includes(ex))) return false;
+      return targetStems.some(st => s.includes(st)) || s.includes(q);
+    });
+  }
+
+  async function handleJoinLessonRequest(rawQuery) {
+    const q = String(rawQuery || '').trim();
+    const hits = q ? findMatchingLessonsByQuery(q) : getUniqueScheduledLessons();
+    if (!hits.length) {
+      const all = getUniqueScheduledLessons();
+      if (!all.length) {
+        await sendTelegram('❌ У розкладі поки немає жодного уроку з посиланням Meet.');
+        return;
+      }
+      await sendTelegram(`❓ Не знайшов «${q}» у розкладі. Ось доступні уроки:`, {
+        reply_markup: { inline_keyboard: buildJoinKeyboardRows(all) }
+      });
+      return;
+    }
+    if (hits.length === 1) {
+      const target = hits[0];
+      await sendTelegram(`🚀 Підключаюсь до «${target.subject}»…`);
+      setStatus(`Відкриваю: ${target.subject}`, 'alert');
+      window.location.assign(target.url);
+      return;
+    }
+    await sendTelegram(`🔎 Знайшов кілька варіантів для «${q || 'підключення'}» — обери потрібний:`, {
+      reply_markup: { inline_keyboard: buildJoinKeyboardRows(hits) }
+    });
+  }
+
+  function buildJoinKeyboardRows(lessons) {
+    STATE.joinChoices = lessons.slice(0, 16);
+    const rows = [];
+    for (let i = 0; i < STATE.joinChoices.length; i += 2) {
+      const row = [{ text: `🚀 ${STATE.joinChoices[i].subject.slice(0, 24)}`, callback_data: `join_idx:${i}` }];
+      if (STATE.joinChoices[i + 1]) {
+        row.push({ text: `🚀 ${STATE.joinChoices[i + 1].subject.slice(0, 24)}`, callback_data: `join_idx:${i + 1}` });
+      }
+      rows.push(row);
+    }
+    return rows;
+  }
+
   function loadLangPrefs() {
     try {
       const raw = (typeof GM_getValue === 'function') ? GM_getValue('meetmate_lang_prefs', '') : localStorage.getItem('meetmate_lang_prefs');
