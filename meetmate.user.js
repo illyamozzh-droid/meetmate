@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      1.6.5
+// @version      1.6.7
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @run-at       document-idle
@@ -1224,8 +1224,54 @@
     saveSchedBtn.textContent = 'Зберегти розклад';
     schedActions.append(cancelSchedBtn, saveSchedBtn);
 
+    const otBox = document.createElement('div');
+    otBox.style.cssText = 'border:1px solid rgba(250,204,21,0.35);border-radius:10px;padding:8px;background:rgba(250,204,21,0.06);display:flex;flex-direction:column;gap:6px;';
+    const otLbl = document.createElement('div');
+    otLbl.style.cssText = 'font-size:12px;font-weight:700;color:#fde047;';
+    otLbl.textContent = '⚡ Одноразовий урок (сам видалиться завтра)';
+    const otRow = document.createElement('div');
+    otRow.className = 'sched-row';
+    const otSubj = document.createElement('input');
+    otSubj.placeholder = 'Назва (необов.)';
+    otSubj.style.flex = '1';
+    const otTime = document.createElement('input');
+    otTime.type = 'time';
+    otTime.value = (() => { const d = new Date(); return `${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`; })();
+    const otUrl = document.createElement('input');
+    otUrl.placeholder = 'https://meet.google.com/xxx-xxxx-xxx';
+    otUrl.style.flex = '2';
+    const otAddBtn = document.createElement('button');
+    otAddBtn.type = 'button';
+    otAddBtn.textContent = '+ На сьогодні';
+    const otList = document.createElement('div');
+    otList.style.cssText = 'font-size:11.5px;color:#cbd5e1;';
+    const renderOtList = () => {
+      const items = loadOneTimeLessons();
+      otList.textContent = items.length
+        ? 'Сьогодні/далі: ' + items.map(x => `${x.subject} о ${x.start}`).join(' • ')
+        : 'Одноразових уроків немає.';
+    };
+    renderOtList();
+    otAddBtn.addEventListener('click', () => {
+      const u = otUrl.value.trim();
+      const t = otTime.value.trim();
+      if (!isValidMeetUrl(u) || !/^\d{2}:\d{2}$/.test(t)) {
+        schedStatus.textContent = 'Введи коректний час і посилання Google Meet.';
+        return;
+      }
+      const list = loadOneTimeLessons();
+      list.push({ date: getTodayKey(), start: t, subject: otSubj.value.trim() || 'Разовий урок', url: u });
+      saveOneTimeLessons(list);
+      otUrl.value = '';
+      otSubj.value = '';
+      renderOtList();
+      schedStatus.textContent = '✅ Додано одноразовий урок — видалиться сам!';
+    });
+    otRow.append(otSubj, otTime, otUrl, otAddBtn);
+    otBox.append(otLbl, otRow, otList);
+
     schedCard.append(
-      schedTitle, linksLabel, linksBtns, schedLabel, weekAnchorRow, weekAnchorHint, addRow, importBtns, schedStatus, schedActions
+      schedTitle, otBox, linksLabel, linksBtns, schedLabel, weekAnchorRow, weekAnchorHint, addRow, importBtns, schedStatus, schedActions
     );
     schedModal.appendChild(schedCard);
 
@@ -1814,6 +1860,19 @@
     // 4c. Зібране Д/з за сьогодні
     if (/^(?:hw|дз|домашка)$/i.test(cleanCmd)) {
       await sendTelegram(formatDailyHomeworkMessage());
+      return;
+    }
+
+    // 4c1. Додати одноразовий урок на сьогодні: /once 14:30 https://meet.google.com/xxx-xxxx-xxx Назва
+    const onceMatch = /^\/?once\s+(\d{1,2}:\d{2})\s+(https:\/\/meet\.google\.com\/[a-z0-9-]+)(?:\s+(.+))?$/i.exec(text);
+    if (onceMatch) {
+      const hhmm = onceMatch[1].padStart(5, '0');
+      const mUrl = onceMatch[2];
+      const subj = (onceMatch[3] || 'Разовий урок').trim();
+      const list = loadOneTimeLessons();
+      list.push({ date: getTodayKey(), start: hhmm, subject: subj, url: mUrl });
+      saveOneTimeLessons(list);
+      await sendTelegram(`⚡ Додав одноразовий урок на сьогодні:\n${subj} — о ${hhmm}\n${mUrl}\n(Видалиться сам завтра!)`);
       return;
     }
 
@@ -3324,15 +3383,15 @@
     };
 
     try {
-      // 1. Стан сторінки Meet / DOM
+      // 1–5. Meet DOM
       const inCall = isInActiveCall();
-      rec(inCall, '1. Дзвінок Meet', inCall ? 'активний' : 'поза дзвінком (очікувано, якщо тест на головній)', !inCall);
-      rec(Boolean(findMicControlButton()), '2. Кнопка мікрофона', findMicControlButton() ? 'знайдено' : 'немає на екрані', !inCall);
-      rec(Boolean(findCameraControlButton()), '3. Кнопка камери', findCameraControlButton() ? 'знайдено' : 'немає на екрані', !inCall);
-      rec(Boolean(findCaptionsButton()), '4. Кнопка субтитрів', findCaptionsButton() ? 'знайдено' : 'немає на екрані', !inCall);
-      rec(Boolean(STATE.captionsRoot), '5. Контейнер субтитрів', STATE.captionsRoot ? 'підключено' : 'ще не знайдено', !inCall);
+      rec(inCall, '1. Дзвінок Meet', inCall ? 'активний' : 'поза дзвінком', !inCall);
+      rec(Boolean(findMicControlButton()), '2. Кнопка мікрофона', findMicControlButton() ? 'знайдено' : 'немає', !inCall);
+      rec(Boolean(findCameraControlButton()), '3. Кнопка камери', findCameraControlButton() ? 'знайдено' : 'немає', !inCall);
+      rec(Boolean(findCaptionsButton()), '4. Кнопка субтитрів', findCaptionsButton() ? 'знайдено' : 'немає', !inCall);
+      rec(Boolean(STATE.captionsRoot), '5. Контейнер субтитрів', STATE.captionsRoot ? 'підключено' : 'очікує першу фразу', !inCall);
 
-      // 2. Trusted-Types безпечний HUD
+      // 6. Trusted-Types безпечний HUD
       try {
         showQuickHud({ sourceLabel: 'Самотест', fastText: '✅ HUD працює (без innerHTML)', detailText: '' });
         const hudEl = document.getElementById('meetmate-quick-hud');
@@ -3342,7 +3401,7 @@
         rec(false, '6. Панель Quick-Answer HUD', String(e.message || e));
       }
 
-      // 3. Фонетика та анти-хибні спрацювання
+      // 7. Фонетика та анти-хибні
       const m1 = getMatches('Ілля відповідай');
       const m2 = getMatches('можерин ти тут');
       const m3 = getMatches('ля відповідай');
@@ -3355,50 +3414,116 @@
         `hit=${m1.names.length}/${m2.names.length}/${m3.names.length}, fp=${fp1.names.length + fp2.names.length + fp3.names.length}`
       );
 
-      // 4. Фільтр шуму UI Meet
+      // 8. Фільтр шуму UI Meet
       const nOk = isMeetUiNoiseLine('Організатор зустрічі') &&
         isMeetUiNoiseLine('Ще немає повідомлень чату') &&
         isMeetUiNoiseLine('Ilya Mozzherin') &&
         !isMeetUiNoiseLine('Ілля Мозжерін відповідай');
       rec(nOk, '8. Фільтр шуму панелі Meet', nOk ? 'чисто' : 'помилка фільтра');
 
-      // 5. Перекличка
+      // 9. Перекличка
       const rcOk = isRollCallContext({ names: ['Ілля'] }, ['Ілля, ти тут?']) &&
         !isRollCallContext({ names: ['Ілля'] }, ['Ілля, скільки буде 2 * 3?']);
       rec(rcOk, '9. Перекличка («ти тут?»)', rcOk ? 'OK' : 'помилка');
 
-      // 6. Ключові слова та анти-дубль
+      // 10. Ключові слова + розриви + анти-дубль
       const k1 = getMatches('сьогодні контроль на робота').keywords;
       const k2 = getMatches('самостійна робота').keywords;
       const k3 = getMatches('зайди в classroom зроби тест').keywords;
       rec(k1.length > 0 && k2.length === 1 && k3.length >= 2, '10. Ключові слова + розриви', `к/р=${k1.length}, с/р=${k2.length}, cls+test=${k3.length}`);
 
-      // 7. Анти-спам і очищення
+      // 11. Анти-спам + очищення тексту
       const spOk = isSimilarTriggerLine('тест скільки буде два', 'тест скільки буде два помножити') &&
         !isSimilarTriggerLine('контрольна з математики', 'доброго ранку відкрийте зошити');
-      const cl = cleanReadableText('**Відповідь:** \frac{6}{3} = 2');
+      const cl = cleanReadableText('**Відповідь:** \\frac{6}{3} = 2');
       rec(spOk && !cl.includes('**'), '11. Анти-спам + очищення тексту', `spam=${spOk}`);
 
-      // 8. Гарячі клавіші
+      // 12. Гарячі клавіші
       const hk = CONFIG.HOTKEYS || {};
-      rec(Boolean(hk.hud && hk.mic && hk.chat && hk.hand), '12. Гарячі клавіші', `HUD=${hk.hud} MIC=${hk.mic}`);
+      const allLatin = ['hud', 'mic', 'chat', 'hand'].every(k => hk[k] && !/[а-яА-ЯіїєґІЇЄҐ]/.test(hk[k]));
+      rec(allLatin, '12. Гарячі клавіші (латиниця)', `HUD=${hk.hud} MIC=${hk.mic} CHAT=${hk.chat} HAND=${hk.hand}`);
 
-      // 9. Cloud /health + безпека
+      // 13. Одноразові уроки + автоочищення минулої дати
+      try {
+        const backup = loadOneTimeLessons();
+        saveOneTimeLessons([
+          { date: '2020-01-01', start: '09:00', subject: 'OLD', url: 'https://meet.google.com/aaa-bbbb-ccc' },
+          ...backup
+        ]);
+        const after = loadOneTimeLessons();
+        const cleanedOld = !after.some(x => x.date === '2020-01-01');
+        saveOneTimeLessons(backup);
+        rec(cleanedOld, '13. Одноразові уроки + автовидалення', cleanedOld ? 'OK' : 'старий не видалився');
+      } catch (e) {
+        rec(false, '13. Одноразові уроки', String(e.message || e));
+      }
+
+      // 14. Розклад + тиждень A/B
+      try {
+        const wt = typeof getCurrentWeekType === 'function' ? getCurrentWeekType(new Date()) : '?';
+        const schedLen = Array.isArray(CONFIG.LESSON_SCHEDULE) ? CONFIG.LESSON_SCHEDULE.length : 0;
+        rec(wt === 'A' || wt === 'B', '14. Розклад і тиждень A/B', `тиждень=${wt}, уроків=${schedLen}`);
+      } catch (e) {
+        rec(false, '14. Розклад і тиждень A/B', String(e.message || e));
+      }
+
+      // 15. Валідація Meet URL
+      const urlOk = isValidMeetUrl('https://meet.google.com/abc-defg-hij') && !isValidMeetUrl('https://evil.example.com/abc');
+      rec(urlOk, '15. Валідація посилань Meet', urlOk ? 'OK' : 'пропустило чужий URL');
+
+      // 16. Щоденне Д/з форматер
+      const hwMsg = formatDailyHomeworkMessage();
+      rec(typeof hwMsg === 'string' && hwMsg.length > 5, '16. Форматер Д/з (/hw)', hwMsg.slice(0, 38));
+
+      // 17. Незалежні чернетки кнопок
+      try {
+        STATE.replyDrafts.set('t1', 'A');
+        STATE.replyDrafts.set('t2', 'B');
+        const draftOk = STATE.replyDrafts.get('t1') === 'A' && STATE.replyDrafts.get('t2') === 'B';
+        STATE.replyDrafts.delete('t1');
+        STATE.replyDrafts.delete('t2');
+        rec(draftOk, '17. Незалежні чернетки кнопок', draftOk ? 'OK' : 'перезапис!');
+      } catch (e) {
+        rec(false, '17. Незалежні чернетки кнопок', String(e.message || e));
+      }
+
+      // 18. Сховище GM_setValue / GM_getValue
+      try {
+        const testVal = String(Date.now());
+        if (typeof GM_setValue === 'function' && typeof GM_getValue === 'function') {
+          GM_setValue('mm_selftest_kv', testVal);
+          rec(GM_getValue('mm_selftest_kv', '') === testVal, '18. Пам’ять Tampermonkey (GM)', 'читання/запис OK');
+        } else {
+          rec(false, '18. Пам’ять Tampermonkey (GM)', 'GM_* недоступний', true);
+        }
+      } catch (e) {
+        rec(false, '18. Пам’ять Tampermonkey (GM)', String(e.message || e));
+      }
+
+      // 19. Лічильник ШІ-арбітра за сьогодні
+      const jCnt = Number((() => { try { return localStorage.getItem('mm_judge_cnt_' + getTodayKey()) || '0'; } catch (_) { return '0'; } })());
+      rec(jCnt < 35, '19. Ліміт ШІ-арбітра (захист Groq)', `${jCnt}/35 викликів сьогодні`, jCnt >= 35);
+
+      // 20. Чат-поле Meet (тільки якщо в дзвінку)
+      const chatInp = findMeetChatInput();
+      rec(Boolean(chatInp), '20. Поле чату Meet', chatInp ? 'знайдено' : 'чат зараз закритий (ок)', true);
+
+      // 21. Cloud /health + безпека
       if (isCloudMode()) {
         const t0 = performance.now();
         try {
           const r = await gmRequest({ method: 'GET', url: `${CONFIG.CLOUD_URL.replace(/\/+$/, '')}/health`, timeout: 8000 });
           const ms = Math.round(performance.now() - t0);
           const d = JSON.parse(r.responseText || '{}');
-          rec(Boolean(d.ok), '13. Worker /health', `${ms} мс | sec=${d.security || 'old'} | ${JSON.stringify(d.providers || {})}`);
+          rec(Boolean(d.ok) && d.security === 'hardened', '21. Worker /health + безпека', `${ms} мс | sec=${d.security || 'old'} | ${JSON.stringify(d.providers || {})}`);
         } catch (e) {
-          rec(false, '13. Worker /health', String(e.message || e));
+          rec(false, '21. Worker /health', String(e.message || e));
         }
       } else {
-        rec(false, '13. Worker /health', 'Cloud Mode не підключено', true);
+        rec(false, '21. Worker /health', 'Cloud Mode не підключено', true);
       }
 
-      // 10. Живий бенчмарк ШІ (fast-path + телеметрія)
+      // 22. Живий бенчмарк ШІ (fast-path + телеметрія)
       if (CONFIG.SEND_TO_GEMINI && (isCloudMode() || hasAnyAiAccess())) {
         const t0 = performance.now();
         const ans = await askGemini('Скільки буде 2 * 3? Відповідай 1 коротким реченням.', null, {
@@ -3409,14 +3534,13 @@
         });
         const ms = Math.round(performance.now() - t0);
         const tag = formatAiDebugTag() || '?';
-        rec(Boolean(ans), '14. Живий ШІ (fast-path)', ans ? `${ms} мс | ${tag} | «${cleanReadableText(ans).slice(0, 45)}»` : 'порожня відповідь / таймаут');
+        rec(Boolean(ans), '22. Живий ШІ (fast-path)', ans ? `${ms} мс | ${tag} | «${cleanReadableText(ans).slice(0, 45)}»` : 'порожня відповідь / таймаут');
       } else {
-        rec(false, '14. Живий ШІ', 'немає доступу до ШІ', true);
+        rec(false, '22. Живий ШІ', 'немає доступу до ШІ', true);
       }
 
-      // 11. Відправка звіту в Telegram
       const report = [
-        `🧪 Повна автоперевірка ${CONFIG.APP_NAME || 'MeetMate'} (v1.6.5)`,
+        `🧪 Повна автоперевірка ${CONFIG.APP_NAME || 'MeetMate'} (v1.6.7 — 22 пункти)`,
         `Підсумок: ✅ ${pass} | ❌ ${fail} | ⚠️ ${warn}`,
         '',
         ...out
@@ -3425,7 +3549,7 @@
       const tgOk = await sendTelegram(report);
       if (statusEl) {
         statusEl.textContent = tgOk
-          ? `Готово! ✅ ${pass} | ❌ ${fail} | ⚠️ ${warn} — повний звіт надіслано в Telegram.`
+          ? `Готово! ✅ ${pass} | ❌ ${fail} | ⚠️ ${warn} — повний звіт (22 п.) надіслано в Telegram.`
           : `Готово (✅ ${pass} | ❌ ${fail} | ⚠️ ${warn}), але Telegram не відповів.`;
       }
       setStatus(`Автотест: ${pass} OK / ${fail} FAIL`, fail ? 'alert' : 'active');
@@ -3463,7 +3587,7 @@
 
     const hint = document.createElement('div');
     hint.style.cssText = 'font-size:12px;color:#94a3b8;margin-bottom:8px;';
-    hint.textContent = 'Введи будь-яку фразу або натисни повну автоперевірку (14 тестів → звіт у Telegram).';
+    hint.textContent = 'Введи будь-яку фразу або натисни повну автоперевірку (22 тести → звіт у Telegram).';
 
     const input = document.createElement('input');
     input.id = 'mm-sim-input';
@@ -3517,7 +3641,7 @@
     testStatus.style.cssText = 'margin-top:6px;font-size:11.5px;color:#cbd5e1;white-space:pre-wrap;';
     fullBtn.addEventListener('click', () => {
       fullBtn.disabled = true;
-      testStatus.textContent = 'Запускаю всі 14 перевірок…';
+      testStatus.textContent = 'Запускаю всі 22 перевірки…';
       runFullLiveSelfTest(testStatus).finally(() => { fullBtn.disabled = false; });
     });
 
@@ -3658,7 +3782,13 @@
   async function aiJudgeAmbiguousCall(latestLine) {
     const now = NOW();
     if (!CONFIG.SEND_TO_GEMINI || !isCloudMode()) return;
-    if (now - (STATE.lastJudgeAt || 0) < 12000) return;
+    if (now - (STATE.lastJudgeAt || 0) < 20000) return;
+    try {
+      const jk = 'mm_judge_cnt_' + getTodayKey();
+      const jc = Number(localStorage.getItem(jk) || '0');
+      if (jc >= 35) return; // Бережемо добовий ліміт Groq (100 RPD) для справжніх швидких відповідей!
+      localStorage.setItem(jk, String(jc + 1));
+    } catch (_) {}
     if (STATE.lastNameTriggerAt && now - STATE.lastNameTriggerAt < 10000) return;
     STATE.lastJudgeAt = now;
     const recent = STATE.buffer.slice(-3).map(i => i.text).join('\n');
@@ -4051,6 +4181,14 @@
     const day = now.getDay() === 0 ? 7 : now.getDay();
     const weekType = getCurrentWeekType(now);
     const current = now.getHours() * 60 + now.getMinutes();
+    const todayKey = getTodayKey();
+    const oneTimeHit = loadOneTimeLessons().find(item => {
+      if (item.date !== todayKey) return false;
+      const start = timeToMinutes(item.start);
+      return Number.isFinite(start) && current >= start - CONFIG.OPEN_BEFORE_MINUTES &&
+        current < start + CONFIG.OPEN_AFTER_MINUTES;
+    });
+    if (oneTimeHit) return oneTimeHit;
     return CONFIG.LESSON_SCHEDULE.find(item => {
       if (!lessonMatchesDayAndWeek(item, day, weekType) || !location.href.startsWith(item.url)) return false;
       const start = timeToMinutes(item.start);
@@ -4302,6 +4440,26 @@
 
   function lessonMatchesDayAndWeek(item, day, weekType) {
     return item.day === day && (!item.week || item.week === weekType);
+  }
+
+  // --- Одноразові уроки (автоматично видаляються після закінчення дня) ---
+  function loadOneTimeLessons() {
+    try {
+      const raw = (typeof GM_getValue === 'function') ? GM_getValue('meetmate_onetime', '') : localStorage.getItem('meetmate_onetime');
+      const list = raw ? (typeof raw === 'string' ? JSON.parse(raw) : raw) : [];
+      if (!Array.isArray(list)) return [];
+      const today = getTodayKey();
+      const fresh = list.filter(it => it && it.date && it.date >= today && it.url && it.start);
+      if (fresh.length !== list.length) saveOneTimeLessons(fresh);
+      return fresh;
+    } catch (_) { return []; }
+  }
+  function saveOneTimeLessons(list) {
+    try {
+      const s = JSON.stringify(list || []);
+      if (typeof GM_setValue === 'function') GM_setValue('meetmate_onetime', s);
+      else localStorage.setItem('meetmate_onetime', s);
+    } catch (_) {}
   }
 
   function getUpcomingLesson(now = new Date()) {
