@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      1.8.4
+// @version      1.8.5
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @run-at       document-idle
@@ -1326,10 +1326,21 @@
     schedActions.className = 'settings-actions';
     const cancelSchedBtn = document.createElement('button');
     cancelSchedBtn.textContent = 'Закрити';
+    const syncNowBtn = document.createElement('button');
+    syncNowBtn.type = 'button';
+    syncNowBtn.textContent = '☁️ У Telegram';
+    syncNowBtn.title = 'Синхронізувати розклад у Telegram-бот прямо зараз';
+    syncNowBtn.addEventListener('click', async () => {
+      syncNowBtn.textContent = '⏳…';
+      const ok = await syncScheduleToCloud(true);
+      syncNowBtn.textContent = ok ? '✅ Синхр.!' : '❌ Помилка';
+      schedStatus.textContent = ok ? '✅ Усі уроки відправлено в Telegram-бот (працює 24/7)!' : '❌ Не вдалося синхронізувати — перевір Cloud підключення.';
+      setTimeout(() => { syncNowBtn.textContent = '☁️ У Telegram'; }, 2500);
+    });
     const saveSchedBtn = document.createElement('button');
     saveSchedBtn.className = 'on';
     saveSchedBtn.textContent = 'Зберегти розклад';
-    schedActions.append(cancelSchedBtn, saveSchedBtn);
+    schedActions.append(syncNowBtn, cancelSchedBtn, saveSchedBtn);
 
     const otBox = document.createElement('div');
     otBox.style.cssText = 'border:1px solid rgba(250,204,21,0.35);border-radius:10px;padding:8px;background:rgba(250,204,21,0.06);display:flex;flex-direction:column;gap:6px;';
@@ -4036,7 +4047,7 @@
       }
 
       const report = [
-        `🧪 Повна автоперевірка ${CONFIG.APP_NAME || 'MeetMate'} (v1.6.7 — 22 пункти)`,
+        `🧪 Повна автоперевірка ${CONFIG.APP_NAME || 'MeetMate'} (v1.8.5 — 22 пункти)`,
         `Підсумок: ✅ ${pass} | ❌ ${fail} | ⚠️ ${warn}`,
         '',
         ...out
@@ -5792,6 +5803,7 @@
 
   function discoverMeetElements() {
     if (!STATE.panel) buildPanel();
+    void syncScheduleToCloud(false);
     maybeOpenScheduledLesson();
 
     // Автоматично підтверджуємо вікно «Эта видеовстреча записывается / Ця відеозустріч записується»
@@ -5817,7 +5829,6 @@
     runSelfCheckIfNeeded();
     saveTranscriptBackup(false);
     void maybeSendSundayWeeklyDigest();
-    void syncScheduleToCloud(false);
     checkAutoLeave();
     pollTelegramCommands();
     syncQuickIslandButtons();
