@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      1.6.9
+// @version      1.7.0
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @run-at       document-idle
@@ -886,7 +886,13 @@
     dot.className = 'dot';
     const title = document.createElement('span');
     title.textContent = CONFIG.APP_NAME || 'MeetMate';
-    head.append(dot, title);
+    const hidePanelBtn = document.createElement('button');
+    hidePanelBtn.type = 'button';
+    hidePanelBtn.textContent = '—';
+    hidePanelBtn.title = 'Сховати панель (працює у фоні)';
+    hidePanelBtn.style.cssText = 'margin-left:auto;border:1px solid rgba(255,255,255,0.2);background:rgba(255,255,255,0.08);color:#e2e8f0;border-radius:7px;padding:1px 7px;font-size:12px;font-weight:700;cursor:pointer;';
+    hidePanelBtn.addEventListener('click', () => saveUiTheme({ collapsed: true }));
+    head.append(dot, title, hidePanelBtn);
 
     const statusEl = document.createElement('div');
     statusEl.className = 'status';
@@ -1113,7 +1119,90 @@
       settingsTitle, fAppName.wrap, fCloudUrl.wrap, fPairCode.wrap, pairBtn, revokeBtn,
       fName.wrap, fTriggers.wrap, autoTrigBtn,
       fSilence.wrap, fLobby.wrap, autoLeaveRow,
-      hkDetails, advKeysDetails, openSchedBtn, settingsActions
+      hkDetails, (() => {
+        const thDetails = document.createElement('details');
+        thDetails.style.cssText = 'border:1px solid rgba(255,255,255,0.14);border-radius:10px;padding:8px 10px;background:rgba(255,255,255,0.03);';
+        const thSummary = document.createElement('summary');
+        thSummary.textContent = '🎨 Зовнішній вигляд (розмір, кут, фон)';
+        thSummary.style.cssText = 'cursor:pointer;font-size:12.5px;font-weight:700;color:#cbd5e1;user-select:none;';
+        const thBody = document.createElement('div');
+        thBody.style.cssText = 'display:flex;flex-direction:column;gap:8px;margin-top:8px;font-size:12px;';
+
+        const makeSlider = (labelTxt, min, max, val, unit, onInput) => {
+          const w = document.createElement('div');
+          const lbl = document.createElement('div');
+          lbl.textContent = `${labelTxt}: ${val}${unit}`;
+          lbl.style.marginBottom = '2px';
+          const r = document.createElement('input');
+          r.type = 'range'; r.min = String(min); r.max = String(max); r.value = String(val);
+          r.style.width = '100%';
+          r.addEventListener('input', () => {
+            lbl.textContent = `${labelTxt}: ${r.value}${unit}`;
+            onInput(Number(r.value));
+          });
+          w.append(lbl, r);
+          return w;
+        };
+
+        const cur = loadUiTheme();
+        const sScale = makeSlider('Розмір панелей', 65, 135, cur.scale, '%', v => saveUiTheme({ scale: v }));
+        const sOp = makeSlider('Прозорість', 25, 100, cur.opacity, '%', v => saveUiTheme({ opacity: v }));
+        const sBr = makeSlider('Яскравість фону', 40, 130, cur.brightness, '%', v => saveUiTheme({ brightness: v }));
+
+        const cornerRow = document.createElement('div');
+        cornerRow.style.cssText = 'display:flex;gap:4px;flex-wrap:wrap;';
+        for (const [cid, clbl] of [['tl', '↖ Верх-ліво'], ['tr', '↗ Верх-право'], ['bl', '↙ Низ-ліво'], ['br', '↘ Низ-право']]) {
+          const cb = document.createElement('button');
+          cb.type = 'button';
+          cb.className = 'quick-btn';
+          cb.textContent = clbl;
+          cb.style.cssText = 'flex:1;min-width:90px;font-size:11px;padding:4px 6px;';
+          cb.addEventListener('click', () => saveUiTheme({ corner: cid }));
+          cornerRow.appendChild(cb);
+        }
+
+        const bgRow = document.createElement('div');
+        bgRow.style.cssText = 'display:flex;gap:6px;align-items:center;';
+        const bgLbl = document.createElement('label');
+        bgLbl.textContent = '🖼 Завантажити фон';
+        bgLbl.style.cssText = 'flex:1;text-align:center;border:1px solid rgba(255,255,255,0.2);background:rgba(255,255,255,0.08);padding:6px;border-radius:8px;cursor:pointer;font-weight:700;';
+        const bgInp = document.createElement('input');
+        bgInp.type = 'file'; bgInp.accept = 'image/*'; bgInp.style.display = 'none';
+        bgInp.addEventListener('change', ev => {
+          const file = ev.target.files && ev.target.files[0];
+          if (!file) return;
+          const reader = new FileReader();
+          reader.onload = () => {
+            const img = new Image();
+            img.onload = () => {
+              const maxSide = 480;
+              const ratio = Math.min(1, maxSide / Math.max(img.width, img.height));
+              const c = document.createElement('canvas');
+              c.width = Math.max(1, Math.round(img.width * ratio));
+              c.height = Math.max(1, Math.round(img.height * ratio));
+              c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+              const compressed = c.toDataURL('image/jpeg', 0.72);
+              saveUiTheme({ bgImage: compressed });
+            };
+            img.src = String(reader.result || '');
+          };
+          reader.readAsDataURL(file);
+        });
+        bgLbl.appendChild(bgInp);
+
+        const bgReset = document.createElement('button');
+        bgReset.type = 'button';
+        bgReset.className = 'quick-btn';
+        bgReset.textContent = '↺ Скинути стиль';
+        bgReset.addEventListener('click', () => {
+          saveUiTheme({ ...DEFAULT_UI_THEME });
+        });
+        bgRow.append(bgLbl, bgReset);
+
+        thBody.append(sScale, sOp, sBr, cornerRow, bgRow);
+        thDetails.append(thSummary, thBody);
+        return thDetails;
+      })(), advKeysDetails, openSchedBtn, settingsActions
     );
     settingsModal.appendChild(settingsCard);
 
@@ -1395,6 +1484,7 @@
     mountTarget.appendChild(host);
 
     STATE.panel = host;
+    setTimeout(() => applyUiTheme(), 0);
     STATE.statusText = statusEl;
     STATE.statusDot = dot;
     STATE.quickIsland = quickIsland;
@@ -3789,10 +3879,122 @@
     input.focus();
   }
 
+  // =========================================================================
+  // Кастомізація вигляду (як у CODM: масштаб, позиція, фон, прозорість, яскравість)
+  // =========================================================================
+  const DEFAULT_UI_THEME = {
+    collapsed: false,
+    scale: 100,       // 65..135 (%)
+    opacity: 90,      // 25..100 (%)
+    brightness: 100,  // 40..130 (%)
+    corner: 'br',     // br | bl | tr | tl
+    bgImage: ''       // compressed JPEG dataURL
+  };
+  function loadUiTheme() {
+    try {
+      const raw = (typeof GM_getValue === 'function') ? GM_getValue('meetmate_ui_theme', '') : localStorage.getItem('meetmate_ui_theme');
+      if (raw) {
+        const p = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        if (p && typeof p === 'object') return { ...DEFAULT_UI_THEME, ...p };
+      }
+    } catch (_) {}
+    return { ...DEFAULT_UI_THEME };
+  }
+  function saveUiTheme(patch) {
+    const next = { ...loadUiTheme(), ...patch };
+    try {
+      const s = JSON.stringify(next);
+      if (typeof GM_setValue === 'function') GM_setValue('meetmate_ui_theme', s);
+      else localStorage.setItem('meetmate_ui_theme', s);
+    } catch (_) {}
+    applyUiTheme(next);
+    return next;
+  }
+  function applyUiTheme(theme = loadUiTheme()) {
+    const scale = Math.max(65, Math.min(135, Number(theme.scale) || 100)) / 100;
+    const op = Math.max(25, Math.min(100, Number(theme.opacity) || 90)) / 100;
+    const br = Math.max(40, Math.min(130, Number(theme.brightness) || 100)) / 100;
+    const c = theme.corner || 'br';
+
+    const host = STATE.panel;
+    if (host) {
+      host.style.top = (c === 'tr' || c === 'tl') ? '14px' : 'auto';
+      host.style.bottom = (c === 'br' || c === 'bl') ? '14px' : 'auto';
+      host.style.left = (c === 'tl' || c === 'bl') ? '14px' : 'auto';
+      host.style.right = (c === 'tr' || c === 'br') ? '14px' : 'auto';
+      const panelEl = host.shadowRoot ? host.shadowRoot.querySelector('.panel') : null;
+      const islandEl = host.shadowRoot ? host.shadowRoot.querySelector('.quick-island') : null;
+      const origin = `${(c === 'tl' || c === 'bl') ? 'left' : 'right'} ${(c === 'tr' || c === 'tl') ? 'top' : 'bottom'}`;
+      if (panelEl) {
+        panelEl.style.transformOrigin = origin;
+        panelEl.style.transform = `scale(${scale})`;
+        panelEl.style.opacity = String(op);
+        panelEl.style.filter = `brightness(${br})`;
+        panelEl.style.display = theme.collapsed ? 'none' : '';
+        if (theme.bgImage) {
+          panelEl.style.backgroundImage = `linear-gradient(rgba(15,23,42,0.58), rgba(15,23,42,0.68)), url(${theme.bgImage})`;
+          panelEl.style.backgroundSize = 'cover';
+          panelEl.style.backgroundPosition = 'center';
+        } else {
+          panelEl.style.backgroundImage = '';
+        }
+      }
+      if (islandEl) {
+        islandEl.style.transformOrigin = origin;
+        islandEl.style.transform = `scale(${scale})`;
+        islandEl.style.opacity = String(op);
+        if (theme.collapsed) islandEl.style.display = 'none';
+      }
+      // Mini floating pill when collapsed
+      let mini = host.shadowRoot ? host.shadowRoot.querySelector('#mm-mini-pill') : null;
+      if (theme.collapsed) {
+        if (!mini && host.shadowRoot) {
+          mini = document.createElement('button');
+          mini.id = 'mm-mini-pill';
+          mini.type = 'button';
+          mini.textContent = 'M';
+          mini.title = 'Показати MeetMate';
+          mini.style.cssText = 'position:fixed;bottom:14px;right:14px;width:36px;height:36px;border-radius:99px;border:1px solid rgba(255,255,255,0.28);background:rgba(15,23,42,0.72);color:#fde047;font-weight:800;font-size:15px;cursor:pointer;backdrop-filter:blur(8px);z-index:2147483647;box-shadow:0 4px 14px rgba(0,0,0,0.4);';
+          mini.style.top = (c === 'tr' || c === 'tl') ? '14px' : 'auto';
+          mini.style.bottom = (c === 'br' || c === 'bl') ? '14px' : 'auto';
+          mini.style.left = (c === 'tl' || c === 'bl') ? '14px' : 'auto';
+          mini.style.right = (c === 'tr' || c === 'br') ? '14px' : 'auto';
+          mini.addEventListener('click', () => saveUiTheme({ collapsed: false }));
+          host.shadowRoot.appendChild(mini);
+        } else if (mini) {
+          mini.style.display = 'block';
+          mini.style.top = (c === 'tr' || c === 'tl') ? '14px' : 'auto';
+          mini.style.bottom = (c === 'br' || c === 'bl') ? '14px' : 'auto';
+          mini.style.left = (c === 'tl' || c === 'bl') ? '14px' : 'auto';
+          mini.style.right = (c === 'tr' || c === 'br') ? '14px' : 'auto';
+        }
+      } else if (mini) {
+        mini.style.display = 'none';
+      }
+    }
+
+    // Apply matching theme to Quick-Answer HUD
+    const hud = document.getElementById('meetmate-quick-hud');
+    if (hud) {
+      hud.style.transformOrigin = 'top left';
+      hud.style.transform = `scale(${scale})`;
+      hud.style.opacity = String(op);
+      hud.style.filter = `brightness(${br})`;
+      if (theme.bgImage) {
+        hud.style.backgroundImage = `linear-gradient(rgba(15,20,30,0.62), rgba(15,20,30,0.74)), url(${theme.bgImage})`;
+        hud.style.backgroundSize = 'cover';
+        hud.style.backgroundPosition = 'center';
+      } else {
+        hud.style.backgroundImage = '';
+      }
+    }
+  }
+
   function showQuickHud({ fastText = '', detailText = '', sourceLabel = '' } = {}) {
     try {
       const hud = ensureQuickHud();
       hud.style.display = 'block';
+      applyUiTheme();
       const srcEl = hud.querySelector('#mm-hud-src');
       const fastEl = hud.querySelector('#mm-hud-fast');
       const detailEl = hud.querySelector('#mm-hud-detail');
