@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      1.8.8
+// @version      1.8.9
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @run-at       document-idle
@@ -3266,18 +3266,27 @@
   }
 
   function findMeetChatInput() {
+    const isVis = el => !!(el && !el.disabled && (el.offsetWidth || el.offsetHeight || el.getClientRects().length));
+    const direct = document.querySelector('textarea[name="chatTextInput"], textarea[data-tooltip*="чат" i], textarea[data-tooltip*="chat" i]');
+    if (isVis(direct)) return direct;
+
     const selectors = [
+      'textarea[aria-label]',
       '[contenteditable="true"][role="textbox"]',
       '[role="textbox"][contenteditable="true"]',
-      'textarea[aria-label]',
       'input[aria-label]'
     ];
     const candidates = selectors.flatMap(selector => [...document.querySelectorAll(selector)]);
-    return candidates.find(element => {
+    const labeled = candidates.find(element => {
+      if (!isVis(element)) return false;
       const label = normalizeText(`${element.getAttribute('aria-label') || ''} ${element.getAttribute('data-placeholder') || ''} ${element.getAttribute('placeholder') || ''}`).toLocaleLowerCase('uk-UA');
-      const visible = !!(element.offsetWidth || element.offsetHeight || element.getClientRects().length);
-      return visible && /(message|повідомлен|сообщен|чат)/i.test(label) && !element.disabled;
-    }) || null;
+      return /(message|повідом|сообщ|чат|chat|надісл|отправ|send|введіть|введите)/i.test(label);
+    });
+    if (labeled) return labeled;
+
+    // Fallback: будь-яка видима textarea в бічній панелі Meet
+    const fallback = [...document.querySelectorAll('aside textarea, [role="complementary"] textarea, [data-panel-id] textarea, textarea')].find(isVis);
+    return fallback || null;
   }
 
   async function ensureMeetChatOpen() {
@@ -3288,7 +3297,7 @@
     if (!chatBtn) return null;
 
     chatBtn.click();
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < 12; i++) {
       await SLEEP(250);
       input = findMeetChatInput();
       if (input) return input;
