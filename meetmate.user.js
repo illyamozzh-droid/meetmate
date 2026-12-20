@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      1.8.5
+// @version      1.8.7
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @run-at       document-idle
@@ -20,34 +20,29 @@
 (() => {
   'use strict';
 
-  // ---------------------------------------------------------------------------
-  // CONFIG — впиши нові ключі ТІЛЬКИ після їх перевипуску.
-  // Не публікуй цей файл із заповненими BOT_TOKEN або GEMINI_API_KEY.
-  // ---------------------------------------------------------------------------
   const CONFIG = {
     APP_NAME: 'MeetMate',
-    SHOW_AI_DEBUG: true,           // Тимчасова позначка: яка модель відповіла і за скільки сек
-    HOTKEYS: { hud: 'Ctrl+Shift+Q', explain: 'Ctrl+Shift+E', mic: 'Ctrl+Shift+M', cam: 'Ctrl+Shift+V', chat: 'Ctrl+Shift+C', hand: 'Ctrl+Shift+H', captions: 'Ctrl+Shift+S', summary: 'Ctrl+Shift+K', sim: 'Ctrl+Shift+T', leave: 'Ctrl+Shift+L' },          // Назва скрипта (можна змінити в Налаштуваннях)
-    // Cloud Mode (необов'язково): один сервер Cloudflare Worker замість ручних BOT_TOKEN/CHAT_ID/API-ключів.
-    CLOUD_URL: 'https://meetmate-relay.illyamozzh.workers.dev', // Готовий сервер (однокласникам потрібен лише 6-значний код)
-    CLOUD_TOKEN: '',               // Заповнюється автоматично після введення 6-значного коду від бота
-    BOT_TOKEN: '',                 // Токен від @BotFather
-    CHAT_ID: '',                   // ID твого приватного Telegram-чату
-    GEMINI_API_KEY: '',            // Новий ключ з Google AI Studio
+    SHOW_AI_DEBUG: true,
+    HOTKEYS: { hud: 'Ctrl+Shift+Q', explain: 'Ctrl+Shift+E', mic: 'Ctrl+Shift+M', cam: 'Ctrl+Shift+V', chat: 'Ctrl+Shift+C', hand: 'Ctrl+Shift+H', captions: 'Ctrl+Shift+S', summary: 'Ctrl+Shift+K', sim: 'Ctrl+Shift+T', leave: 'Ctrl+Shift+L' },
+
+    CLOUD_URL: 'https://meetmate-relay.illyamozzh.workers.dev',
+    CLOUD_TOKEN: '',
+    BOT_TOKEN: '',
+    CHAT_ID: '',
+    GEMINI_API_KEY: '',
     GEMINI_MODEL: 'gemini-3.5-flash-lite',
     GEMINI_FALLBACK_MODELS: ['gemini-3.1-flash-lite', 'gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-4-hydrogen'],
-    // Необов'язкові безкоштовні резервні провайдери (авто-перемикання при 429/503 або відсутності GEMINI_API_KEY):
-    OPENROUTER_API_KEY: '',        // https://openrouter.ai (модель openrouter/free сама вибирає вільну безкоштовну ІІ)
+
+    OPENROUTER_API_KEY: '',
     OPENROUTER_MODEL: 'openrouter/free',
-    GROQ_API_KEY: '',              // https://console.groq.com (дуже швидкий безкоштовний текстовий резерв)
+    GROQ_API_KEY: '',
     GROQ_MODEL: 'openai/gpt-oss-120b',
-    // Дата, яка точно належить тижню A. Її можна змінити в редакторі розкладу.
+
     WEEK_ANCHOR_DATE: '2026-12-14',
     WEEK_ANCHOR_TYPE: 'A',
 
-    // Тригери можна доповнювати. Пошук не залежить від великих/малих літер.
-    NAME_TRIGGERS: [], // Впиши своє ім'я та прізвище (через кому) в Налаштуваннях
-    // Загальнокласні тригери — одразу шлють сигнал у Telegram:
+    NAME_TRIGGERS: [],
+
     KEYWORD_TRIGGERS: [
       'тест*', 'тестик*', 'тестуван*', 'самостійн*', 'самостоятельн*', 'с/р',
       'контрольн*', 'к/р', 'лабораторн*', 'лабораторк*', 'практичн*',
@@ -57,8 +52,8 @@
       'на оцінку', 'всеосвіт*', 'класрум*', 'classroom',
       'домашнє завдання', 'домашню роботу',
       'відкрийте тест', 'починаємо тест', 'пишемо контрольну', 'пишемо самостійну'
-    ], // Загальнокласні сигнали: показати/повідомити, але НЕ запускати Gemini-ответ.
-    // Підготовчі тригери — НЕ спамлять у Telegram самі по собі, а готують скрін екрана і чекають на твоє ім'я/прізвище (20 сек):
+    ],
+
     PREPARE_TRIGGERS: [
       'до дошк*', 'відповідай*', 'відповіст*', 'відповідає*',
       'відкрийте мікрофон', 'увімкніть мікрофон', 'включіть мікрофон',
@@ -76,35 +71,31 @@
     SEND_TO_GEMINI: true,
     SEND_RAW_CONTEXT_TO_TELEGRAM: true,
 
-    // Gemini формує коротку відповідь і надсилає її в Telegram.
     SEND_AI_REPLY_TO_TELEGRAM: true,
-    // За бажанням можна автоматично опублікувати відповідь у чаті Meet.
+
     AUTO_POST_AI_REPLY_TO_MEET_CHAT: false,
     AI_REPLY_MAX_CHARS: 700,
-    // Захоплювати кадр презентації/екрана в Meet для Gemini, коли кличуть до дошки чи питають:
+
     CAPTURE_SCREEN_FOR_GEMINI: true,
-    // Паралельно зі швидкою відповіддю одразу надсилати в Telegram розширене пояснення простими словами:
+
     SEND_DETAILED_FOLLOWUP_REPLY: true,
 
-    // Конспект у кінці уроку (найважливіше, формули, правила, ДЗ):
     AUTO_SEND_LESSON_SUMMARY: true,
     SUMMARY_AT_SCHEDULED_END: true,
     SUMMARY_ON_LEAVE: true,
     MAX_SUMMARY_TRANSCRIPT_CHARS: 20000,
-    SLIDE_CAPTURE_INTERVAL_SEC: 90,     // Кожні 90 сек зберігати новий унікальний слайд для конспекту
-    MAX_SLIDE_FRAMES: 6,                // Максимум слайдів у одному конспекті
-    SILENCE_ALERT_MIN: 4,               // Сповіщати в Telegram, якщо в Meet тиша > 4 хв
-    DISCONNECT_DETECTOR: true,          // Сповіщати про втрату з'єднання чи завершення дзвінка
+    SLIDE_CAPTURE_INTERVAL_SEC: 90,
+    MAX_SLIDE_FRAMES: 6,
+    SILENCE_ALERT_MIN: 4,
+    DISCONNECT_DETECTOR: true,
 
-    // Автоматична реакція на перекличку (лише підняти руку під час справжньої переклички):
     AUTO_HANDLE_ROLLCALL: true,
     ROLLCALL_RAISE_HAND: true,
     ROLLCALL_LOWER_HAND_AFTER_SEC: 30,
-    ROLLCALL_SEND_CHAT: true, // Не пише сам — надсилає в Telegram кнопки «Відправ / Не відправляй / Змінити»
+    ROLLCALL_SEND_CHAT: true,
     ROLLCALL_CHAT_PHRASES: ['Є', 'Я є', 'Присутній'],
     ROLLCALL_COOLDOWN_SEC: 180,
 
-    // Автоматичне увімкнення субтитрів після входу + повторна перевірка кожні 12 сек.
     AUTO_ENABLE_CAPTIONS: true,
     CAPTIONS_CHECK_INTERVAL_SEC: 1,
 
@@ -113,33 +104,29 @@
     AUTO_TURN_CAMERA_OFF_BEFORE_JOIN: true,
     PARTICIPANT_NAME: '',
 
-    // Реакція на різке зменшення людей (тривога або відпустили раніше):
-    // 'notify' — надіслати сповіщення в Telegram із кнопкою «Вийти з уроку»
-    // 'auto'   — виходити автоматично
-    // 'off'    — вимкнено
     DROP_ACTION: 'notify',
-    MIN_PEAK_PARTICIPANTS: 5,           // Спрацьовує лише якщо на уроці було хоча б 5 людей
-    LEAVE_WHEN_PARTICIPANTS_AT_MOST: 3, // Поріг: різко залишилось <= 3 людей
-    DROP_CONFIRM_SEC: 8,                // Скільки секунд має триматись мала кількість людей
-    TELEGRAM_REMOTE_CONTROL: true,      // Двосторонній чат: команди з Telegram (/напиши, /выйди, /рука, /конспект)
-    // Автовихід, коли в кінці уроку кілька людей поспіль кажуть «до побачення»:
-    AUTO_LEAVE_ON_GOODBYE: true,
-    GOODBYE_MIN_HITS: 5,                // Потрібні кілька окремих реплік прощання
-    GOODBYE_WINDOW_SEC: 90,
-    SCHEDULE_END_GRACE_MIN: 5,        // Після кінця за розкладом даємо 5 хвилин на фактичне завершення уроку
+    MIN_PEAK_PARTICIPANTS: 5,
+    LEAVE_WHEN_PARTICIPANTS_AT_MOST: 3,
+    DROP_CONFIRM_SEC: 8,
+    TELEGRAM_REMOTE_CONTROL: true,
 
-    TG_POLL_INTERVAL_MS: 3000,          // Як часто перевіряти команди з Telegram
-    AUTO_LEAVE_AT_END: true,          // Страховка: виходити через 2 хв після кінця уроку (якщо не спарений)
+    AUTO_LEAVE_ON_GOODBYE: true,
+    GOODBYE_MIN_HITS: 5,
+    GOODBYE_WINDOW_SEC: 90,
+    SCHEDULE_END_GRACE_MIN: 5,
+
+    TG_POLL_INTERVAL_MS: 3000,
+    AUTO_LEAVE_AT_END: true,
     LEAVE_AFTER_END_MINUTES: 2,
 
     SCHEDULE_ENABLED: true,
     OPEN_BEFORE_MINUTES: 1,
     OPEN_AFTER_MINUTES: 5,
-    // Дні: 1=понеділок ... 5=п'ятниця. Початково порожньо — заповни у Налаштуваннях -> «Посилання і розклад».
+
     LESSON_SCHEDULE: [],
 
-    LOBBY_TIMEOUT_MIN: 12,              // Таймаут очікування в лобі (хв), після якого скрипт повертається на головну Meet
-    MEET_CHAT_LINK_FORWARDER: true,     // Пересилати нові посилання з чату Meet у Telegram
+    LOBBY_TIMEOUT_MIN: 12,
+    MEET_CHAT_LINK_FORWARDER: true,
     SETTINGS_STORAGE_KEY: 'meetmate_settings_v1',
     PAUSE_STORAGE_KEY: 'meetmate_schedule_paused',
     UI_POSITION: 'bottom: 12px; right: 12px;'
@@ -247,8 +234,7 @@
     const out = [];
     for (const line of lines) {
       if (line.startsWith('//') || line.startsWith('#')) continue;
-      // Format: 1 08:30-09:15 | Геометрія | https://meet.google.com/...
-      // Optional week letter: 3A or 3B
+
       const m = /^([1-7])\s*([ABАВ])?\s+(\d{2}:\d{2})\s*[-–—]\s*(\d{2}:\d{2})\s*\|\s*([^|]+?)\s*(?:\|\s*(https?:\/\/\S+))?$/i.exec(line);
       if (!m) continue;
       const day = Number(m[1]);
@@ -302,8 +288,6 @@
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (_) {}
   }
-
-
 
   const STATE = {
     captionsRoot: null,
@@ -499,7 +483,6 @@
     ].join('\n');
   }
 
-
   const SLEEP = ms => new Promise(resolve => setTimeout(resolve, ms));
 
   function normalizeText(value) {
@@ -512,11 +495,11 @@
 
   function cleanReadableText(rawText) {
     let s = String(rawText || '');
-    // Прибираємо блоки коду та зайвий markdown
+
     s = s.replace(/```[a-z]*\n?/gi, '').replace(/```/g, '');
     s = s.replace(/^\s{0,3}#{1,6}\s+/gm, '');
     s = s.replace(/^\s*[-*_]{3,}\s*$/gm, '');
-    // Конвертуємо популярні LaTeX-вирази в нормальний читабельний текст
+
     s = s.replace(/\$\$([\s\S]*?)\$\$/g, '$1');
     s = s.replace(/\$([^$]+)\$/g, '$1');
     s = s.replace(/\\left|\\right/g, '');
@@ -543,7 +526,7 @@
       .replace(/\^\{2\}/g, '²')
       .replace(/\^\{3\}/g, '³')
       .replace(/[{}]/g, '');
-    // Markdown жирний / курсив / підкреслення / інлайн-код
+
     s = s.replace(/\*\*([^*]+)\*\*/g, '$1');
     s = s.replace(/__([^_]+)__/g, '$1');
     s = s.replace(/(^|[\s(«"])\*([^\s*][^*]*?)\*(?=$|[\s).,!?:;»"])/gm, '$1$2');
@@ -556,7 +539,6 @@
     s = s.replace(/\n{3,}/g, '\n\n').trim();
     return s;
   }
-
 
   function escapeRegExp(value) {
     return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -701,8 +683,6 @@
     const names = CONFIG.NAME_TRIGGERS.filter(term => phraseMatches(line, term));
     const source = normalizeText(line).toLocaleLowerCase('uk-UA');
 
-    // Універсальний фонетичний пошук за NAME_TRIGGERS ТА «Ім'я в Meet» (кирилиця + латиниця, короткі імена від 3 літер,
-    // розриви слів, обрізаний початок/кінець довгого прізвища, типові помилки автосубтитрів Google Meet).
     const nameStopWords = new Set(['ви', 'ти', 'ми', 'он', 'на', 'не', 'ні', 'та', 'да', 'що', 'як', 'це', 'чи', 'для', 'або', 'але', 'про', 'від', 'при', 'без', 'між', 'під', 'над', 'так', 'всі', 'все', 'може']);
     const rawTargets = [
       ...(CONFIG.PARTICIPANT_NAME ? normalizeText(CONFIG.PARTICIPANT_NAME).split(/\s+/) : []),
@@ -719,7 +699,6 @@
     const lineWords = source.split(/[^\p{L}]+/u).filter(w => w.length >= 1);
     const linePhonetics = lineWords.map(normalizePhoneticUk);
 
-    // Одиночні слова + склеєні пари (напр. «іль я» -> «іля», «моз жерін» -> «мозжерін»)
     const candidates = [];
     for (let idx = 0; idx < lineWords.length; idx++) {
       const w1 = lineWords[idx];
@@ -745,7 +724,6 @@
         const lp = c.lp;
         if (!lp || nameStopWords.has(c.raw.toLocaleLowerCase('uk-UA'))) continue;
 
-        // 1. Точний або нечіткий збіг (для коротких імен <=3 літер — точний фонетичний, щоб «для» не спрацьовувало на «Ілля»)
         if (isShort) {
           if (lp === tw) { names.push(c.raw); matched = true; break; }
           continue;
@@ -754,7 +732,6 @@
           names.push(c.raw); matched = true; break;
         }
 
-        // 2. Обрізаний початок або додане закінчення (напр. «мозжерін» -> «ожирений», «ожиреного»)
         if (twTail && lp.length >= 5 && !c.isBigram) {
           const lpCore = lp.slice(0, twTail.length);
           if (Math.abs(lpCore.length - twTail.length) <= 1 && levenshteinDist(lpCore, twTail) <= 1) {
@@ -762,7 +739,6 @@
           }
         }
 
-        // 3. Обрізаний кінець довгого прізвища (мін. 5 фонетичних літер, щоб не ловити слово «може»)
         if (tw.length >= 6 && lp.length >= 5 && !c.isBigram) {
           const twPrefix = tw.slice(0, lp.length);
           if (Math.abs(twPrefix.length - lp.length) <= 1 && levenshteinDist(lp, twPrefix) <= 1) {
@@ -778,7 +754,7 @@
       const root = normalizeText(label).toLocaleLowerCase('uk-UA').slice(0, 5);
       return keywords.some(k => normalizeText(k).toLocaleLowerCase('uk-UA').replace(/\*$/g, '').startsWith(root));
     };
-    // Ловимо типові розриви слів у живих субтитрах Meet (напр. «контроль на» -> «контрольна», «самостій на» -> «самостійна»).
+
     const splitKeywordPatterns = [
       { label: 'контрольна', re: /(?:^|[^\p{L}\p{N}])контроль\s*н[ауіоіїю][\p{L}]*(?=$|[^\p{L}\p{N}])/iu },
       { label: 'самостійна', re: /(?:^|[^\p{L}\p{N}])самост[іи]й\s*н[ауіоіїю][\p{L}]*(?=$|[^\p{L}\p{N}])/iu },
@@ -793,7 +769,7 @@
       } catch (_) {}
     }
     const prepare = (CONFIG.PREPARE_TRIGGERS || []).filter(term => phraseMatches(line, term));
-    // Контекстний перехоплювач обрізаного короткого імені (напр. Meet пише «ля» замість «Ілля» поруч із командою/тестом)
+
     const hasCallCue = /\?|ти тут|відповідай|відповіст|зайди|зроби|тест|контрольн|самостійн|класрум|classroom|скільки|може/i.test(source);
     if (!names.length && hasCallCue) {
       for (const tw of targetPhonetics) {
@@ -843,7 +819,6 @@
     host.style.cssText = `position:fixed; z-index:2147483647; ${CONFIG.UI_POSITION} font:12px/1.35 Arial,sans-serif;`;
     const shadow = host.attachShadow({ mode: 'open' });
 
-    // Створюємо елементи без innerHTML, щоб обійти політику Trusted Types на meet.google.com.
     const style = document.createElement('style');
     style.textContent = [
       '*{box-sizing:border-box}',
@@ -933,7 +908,6 @@
 
     panel.append(head, statusEl, buttons, small);
 
-    // Додатковий мобільний острівець швидкого керування
     const quickIsland = document.createElement('div');
     quickIsland.className = 'quick-island';
 
@@ -1033,7 +1007,6 @@
       expRow.appendChild(eb);
     }
 
-    // Кнопка відключення пристрою (POST /api/revoke на захищеному Worker)
     const revokeBtn = document.createElement('button');
     revokeBtn.className = 'quick-btn';
     revokeBtn.textContent = '🚪 Відключити пристрій (скинути токен)';
@@ -1053,7 +1026,6 @@
       setStatus('Пристрій відключено від Cloud', 'active');
     });
 
-    // Сховані за замовчуванням ручні API-ключі та Bot Token (1 клік для власного бота)
     const advKeysDetails = document.createElement('details');
     advKeysDetails.style.cssText = 'border:1px solid rgba(255,255,255,0.14);border-radius:10px;padding:8px 10px;background:rgba(255,255,255,0.03);';
     const advKeysSummary = document.createElement('summary');
@@ -1064,7 +1036,6 @@
     advKeysBody.append(fBot.wrap, fChat.wrap, fGem.wrap, fOpenRouter.wrap, fGroq.wrap);
     advKeysDetails.append(advKeysSummary, advKeysBody);
 
-    // Вкладка-блок «Гарячі клавіші» для ПК (Edge/Chrome)
     const hkDetails = document.createElement('details');
     hkDetails.style.cssText = 'border:1px solid rgba(255,255,255,0.14);border-radius:10px;padding:8px 10px;background:rgba(255,255,255,0.03);';
     const hkSummary = document.createElement('summary');
@@ -1218,7 +1189,6 @@
     );
     settingsModal.appendChild(settingsCard);
 
-    // Модальне вікно редактора посилань і розкладу (вбудований «Блокнот» + імпорт файлу/фото)
     const schedModal = document.createElement('div');
     schedModal.className = 'settings-modal';
     const schedCard = document.createElement('div');
@@ -1280,7 +1250,6 @@
     weekAnchorHint.textContent = 'Вкажи дату понеділка, який належить до обраного типу тижня. Це налаштування потрібне лише для уроків із позначками A/B.';
     weekAnchorRow.append(weekAnchorLabel, weekAnchorDate, weekAnchorType);
 
-    // Швидке додавання одного уроку кнопкою
     const addRow = document.createElement('div');
     addRow.className = 'sched-row';
     const addDay = document.createElement('select');
@@ -1410,7 +1379,6 @@
     otRow.append(otSubj, otTime, otUrl, otAddBtn);
     otBox.append(otLbl, otRow, otList);
 
-    // Візуальний список уроків з фільтром по днях тижня та кнопкою 🗑
     const visualSchedBox = document.createElement('div');
     visualSchedBox.style.cssText = 'border:1px solid rgba(255,255,255,0.14);border-radius:10px;padding:8px;background:rgba(255,255,255,0.03);display:flex;flex-direction:column;gap:6px;';
     const dayPills = document.createElement('div');
@@ -1488,7 +1456,6 @@
     visualSchedBox.append(dayPills, visualList);
     renderVisualSched();
 
-    // Згорнутий блок для масового текстового редагування / імпорту .txt / фото
     const rawSchedDetails = document.createElement('details');
     rawSchedDetails.style.cssText = 'border:1px solid rgba(255,255,255,0.14);border-radius:10px;padding:8px;background:rgba(255,255,255,0.02);';
     const rawSchedSummary = document.createElement('summary');
@@ -1499,7 +1466,6 @@
     rawSchedBody.append(linksLabel, linksBtns, schedLabel, weekAnchorRow, weekAnchorHint, importBtns);
     rawSchedDetails.append(rawSchedSummary, rawSchedBody);
 
-    // Імпорт із Google Календаря (.ics без пароля) з чекбоксами вибору
     const icsDetails = document.createElement('details');
     icsDetails.style.cssText = 'border:1px solid rgba(59,130,246,0.35);border-radius:10px;padding:8px;background:rgba(59,130,246,0.06);';
     const icsSummary = document.createElement('summary');
@@ -1681,7 +1647,7 @@
     pairBtn.addEventListener('click', async () => {
       const base = fCloudUrl.input.value.trim().replace(/\/+$/, '');
       const code6 = fPairCode.input.value.replace(/\D/g, '');
-      if (!/^https:\/\//i.test(base)) {
+      if (!/^https:\/\//i.test(cloudUrl)) {
         setStatus('Вкажи https:// адресу Cloud Worker', 'error');
         return;
       }
@@ -1725,7 +1691,7 @@
       }
       autoTrigBtn.disabled = true;
       autoTrigBtn.textContent = '⏳ Генерую варіації…';
-      // Тимчасово підставляємо введені ключі, щоб ІІ працював ще до натискання «Зберегти»
+
       if (fGem.input.value.trim()) CONFIG.GEMINI_API_KEY = fGem.input.value.trim();
       if (fOpenRouter.input.value.trim()) CONFIG.OPENROUTER_API_KEY = fOpenRouter.input.value.trim();
       if (fGroq.input.value.trim()) CONFIG.GROQ_API_KEY = fGroq.input.value.trim();
@@ -2102,7 +2068,6 @@
     const text = normalizeText(rawText);
     if (!text) return;
 
-    // Якщо користувач натиснув «Змінити» під перекличкою — наступне повідомлення (не команда) йде прямо в чат Meet.
     if (STATE.awaitingRollCallEdit && !text.startsWith('/')) {
       STATE.awaitingRollCallEdit = false;
       STATE.pendingRollCallText = '';
@@ -2116,33 +2081,94 @@
       }
       return;
     }
-    // Підключення до уроку за назвою: /join математика
+
+    const agentMatch = /^\/(?:ии|ші|ai|агент)\s+([\s\S]+)$/i.exec(text);
+    if (agentMatch && agentMatch[1]) {
+      const instruction = agentMatch[1].trim();
+      const lp = loadLangPrefs();
+      const chatLangName = lp.chatLang === 'ru' ? 'російською' : 'українською';
+      const prompt = [
+        `Учень дав доручення під час уроку в Google Meet: "${instruction}"`,
+        `Мова повідомлення для чату Meet: ${chatLangName}.`,
+        'Поверни ТІЛЬКИ валідний JSON без Markdown у такому форматі:',
+        '{"raiseHand": true/false, "openChat": true/false, "chatDraft": "коротке ввічливе повідомлення для вчителя або порожній рядок", "note": "що саме ти зробив/підготував (1 коротке речення)"}'
+      ].join('\n');
+      try {
+        const raw = await askGemini(prompt, null, {
+          fast: true,
+          thinkingLevel: 'low',
+          maxOutputTokens: 220,
+          timeout: 6500,
+          systemInstruction: 'Ти диспетчер дій у Google Meet. Відповідай ВИКЛЮЧНО одним JSON-об’єктом без ``` та зайвих слів.'
+        });
+        const jsonM = /\{[\s\S]*\}/.exec(String(raw || ''));
+        const plan = jsonM ? JSON.parse(jsonM[0]) : null;
+        if (!plan) {
+          await sendTelegram('⚠️ ШІ не зміг розібрати план — спробуй сформулювати коротше.');
+          return;
+        }
+        const done = [];
+        if (plan.raiseHand) {
+          const hb = findButtonByLabel(/підняти руку|raise hand|поднять руку/i);
+          if (hb && hb.getAttribute('aria-pressed') !== 'true') { hb.click(); done.push('підняв руку ✋'); }
+        }
+        if (plan.openChat) {
+          await ensureMeetChatOpen();
+          done.push('відкрив чат 💬');
+        }
+        const statusLine = done.length ? `✅ Виконав: ${done.join(', ')}\n` : '';
+        const draft = String(plan.chatDraft || '').trim();
+        if (draft) {
+          STATE.replyDraftSeq = (STATE.replyDraftSeq || 0) + 1;
+          const draftId = String(STATE.replyDraftSeq);
+          STATE.replyDrafts.set(draftId, draft);
+          STATE.pendingRollCallText = draft;
+          STATE.pendingRollCallCreatedAt = NOW();
+          await sendTelegram(
+            `🤖 ${statusLine}${plan.note ? plan.note + '\n\n' : ''}📝 Чернетка в чат Meet:\n«${draft}»`,
+            {
+              reply_markup: {
+                inline_keyboard: [
+                  [
+                    { text: '✅ Відправити', callback_data: `rc_send:${draftId}` },
+                    { text: '❌ Не надсилати', callback_data: `rc_skip:${draftId}` }
+                  ],
+                  [{ text: '✏️ Змінити текст', callback_data: `rc_edit:${draftId}` }]
+                ]
+              }
+            }
+          );
+        } else {
+          await sendTelegram(`🤖 ${statusLine}${plan.note || 'Готово!'}`);
+        }
+      } catch (e) {
+        await sendTelegram('❌ Помилка /ші: ' + String(e.message || e));
+      }
+      return;
+    }
+
     const joinSlash = /^\/(?:join|підключ[а-яіїєґ]*|подключ[а-яіїєґ]*)(?:\s+(.+))?$/i.exec(text);
     if (joinSlash) {
       await handleJoinLessonRequest(joinSlash[1] || '');
       return;
     }
 
-    // Мовне меню через /lang або /мова
     if (/^\/(?:lang|мова|язык)(?:\s|$)/i.test(text)) {
       await sendTelegram('🌐 Налаштування мови (натисни кнопку, щоб перемкнути):', { reply_markup: getLangKeyboard() });
       return;
     }
 
-    // Гнучкий розпізнавач живої мови (УКР + РУС, БЕЗ запам’ятовування точних фраз!)
     if (!text.startsWith('/')) {
       const lp = loadLangPrefs();
       const allowUk = lp.cmdLang === 'both' || lp.cmdLang === 'uk';
       const allowRu = lp.cmdLang === 'both' || lp.cmdLang === 'ru';
 
-      // 0. Підключитись до уроку за назвою чи сленгом («подключись к матеше», «зайди на укр яз»)
       const joinNat = /(?:подключи(?:с[ья]|ть)|підключ(?:ис[ья]|ити|іть)|зайди|підєднайс[яь]|присоединис[ья]|открой\s+урок|відкрий\s+урок)\s+(?:к|на|до|в|у)?\s*(?:урок[уа]?\s+)?([\p{L}\p{N}\s]+)$/iu.exec(text);
       if (joinNat && joinNat[1] && !/^(?:чат|меню|админ|адмін|микро|мікро)/i.test(joinNat[1].trim())) {
         await handleJoinLessonRequest(joinNat[1].trim());
         return;
       }
 
-      // 1. Написати в чат Meet (працює з «в чат» і без нього!)
       const sayRe = /(?:^|\s)(?:напиши|скажи|отправь|відправ|передай|напечатай|надрукуй|черкни)(?:\s+(?:в|у)\s+(?:чат|мит|міт|meet))?(?:\s*,?\s*(?:що|что|:))?\s+([\s\S]+)$/i;
       const sayM = sayRe.exec(text);
       if (sayM && sayM[1] && !/^(?:конспект|дз|домашк|меню|помощь|допомог|експорт|экспорт|файл)/i.test(sayM[1].trim())) {
@@ -2153,63 +2179,53 @@
         return;
       }
 
-      // 2. Меню / допомога
       if (/(?:меню|команд[иы]|помощ|допомог|що ти вмієш|что ты умеешь)/i.test(text) && !/адмін|админ/i.test(text)) {
         await handleTelegramTextCommand('/menu');
         return;
       }
 
-      // 3. Мова
       if (/(?:мова|язык|поменяй язык|зміни мову)/i.test(text)) {
         await sendTelegram('🌐 Налаштування мови (натисни кнопку, щоб перемкнути):', { reply_markup: getLangKeyboard() });
         return;
       }
 
-      // 4. Рука
       if (/(?:подними|підніми|опусти|руку|рука)/i.test(text)) {
         await handleTelegramTextCommand('/рука');
         return;
       }
 
-      // 5. Відкрити чат
       if (/(?:відкрий|открой|покажи).{0,10}чат/i.test(text)) {
         await handleTelegramTextCommand('/openchat');
         return;
       }
 
-      // 6. Експорт файлом
       if (/(?:експорт|экспорт|скачати|скачать|скинь\s+файл|отправь\s+файл|вигрузи|выгрузи)/i.test(text)) {
         const fmt = /\bmd\b|markdown/i.test(text) ? 'md' : (/\btxt\b|текст/i.test(text) ? 'txt' : 'html');
         await sendTelegramDocument(fmt);
         return;
       }
 
-      // 7. Конспект тижня або поточного уроку
       if (/(?:конспект|підсумок|итог|саммари|запиши\s+урок)/i.test(text)) {
         const isWeek = (allowUk && /тиждень|тижня|усі|всі/i.test(text)) || (allowRu && /недел|все/i.test(text));
         await handleTelegramTextCommand(isWeek ? '/week' : '/конспект');
         return;
       }
 
-      // 8. Що було щойно
       if (/(?:що\s+було|что\s+было|пропустив|пропустил|про\s+що\s+мова|о\s+ч[её]м\s+речь|перескаж)/i.test(text)) {
         await handleTelegramTextCommand('/recap');
         return;
       }
 
-      // 9. Д/з
       if (/(?:\bдз\b|д\/з|домашк|домашн[єе]|що\s+задали|что\s+задали)/i.test(text)) {
         await handleTelegramTextCommand('/hw');
         return;
       }
 
-      // 10. Вирішити з екрана
       if (/(?:екран|экран|виріши|реши|розв.?яж|підкажи|подскажи|допоможи|помоги)/i.test(text)) {
         await handleTelegramTextCommand('/ask');
         return;
       }
 
-      // 11. Вийти з уроку
       if (/(?:вийди|выйди|покинь|закрий\s+урок|закрой\s+урок|вимкни\s+урок|выключи\s+урок|виходь|уходи)/i.test(text)) {
         await handleTelegramTextCommand('/leave');
         return;
@@ -2218,7 +2234,6 @@
 
     const lower = text.toLocaleLowerCase('uk-UA');
 
-    // 0. Просто відкрити панель чату Meet без відправлення тексту
     if (/^\/?(?:openchat|відкрити\s+чат|открыть\s+чат|чат|chat)$/i.test(text)) {
       const input = await ensureMeetChatOpen();
       if (input) {
@@ -2230,7 +2245,6 @@
       return;
     }
 
-    // 1. Написати в чат Meet: /напиши ..., /чат ..., /chat ..., /say ...
     if (/^\/?(?:напиши|написати|say)$/i.test(text)) {
       await sendTelegram('✏️ Напиши текст після команди, наприклад:\n/say вибачте, мікро не працює');
       return;
@@ -2252,14 +2266,12 @@
       return;
     }
 
-    // 2. Вийти з уроку: /выйди, /вийди, /выйти, /вийти, /leave, "выйди с урока"
-    const cleanCmd = stripOuterQuotes(text.replace(/^\//, '')).toLocaleLowerCase('uk-UA');
+    const cleanCmd = stripOuterQuotes(text.replace(/^\/+/, '').trim());
     if (/^(?:выйд[иі]|выйти|вийд[иі]|вийти|leave|exit)(?:\s+(?:с|із|з)\s+(?:урока|уроку|конференц[иії]|міта|meet))?$/i.test(cleanCmd)) {
       await leaveCallAndReset('🚪 Вийшов із Google Meet за твоєю командою в Telegram.');
       return;
     }
 
-    // 3. Підняти або опустити руку
     if (/^(?:рука|hand|підніми\s+руку|подними\s+руку)$/i.test(cleanCmd)) {
       const raiseBtn = findButtonByLabel(/підняти руку|raise hand|поднять руку/i);
       if (raiseBtn) {
@@ -2287,7 +2299,6 @@
       return;
     }
 
-    // 4. Конспект зараз
     if (/^(?:конспект|summary)$/i.test(cleanCmd)) {
       await sendTelegram('⏳ Готую конспект…');
       const ok = await generateAndSendLessonSummary({ manual: true });
@@ -2295,20 +2306,17 @@
       return;
     }
 
-    // 4b. Останні 10 рядків субтитрів
     if (/^(?:last|останні|субтитри)$/i.test(cleanCmd)) {
       const lines = STATE.buffer.slice(-10).map((item, idx) => `${idx + 1}. ${item.text}`).join('\n');
       await sendTelegram(lines ? `📝 Останні субтитри:\n${lines}` : '📝 Субтитрів поки немає.');
       return;
     }
 
-    // 4c. Зібране Д/з за сьогодні
     if (/^(?:hw|дз|домашка)$/i.test(cleanCmd)) {
       await sendTelegram(formatDailyHomeworkMessage());
       return;
     }
 
-    // 4c0. Повні конспекти за тиждень (по предметах)
     if (/^(?:week|тиждень|неделя|notes|конспекти)$/i.test(cleanCmd)) {
       const text = formatWeeklyNotesText();
       const chunkSize = 3700;
@@ -2318,7 +2326,6 @@
       return;
     }
 
-    // 4c1. Додати одноразовий урок на сьогодні: /once 14:30 https://meet.google.com/xxx-xxxx-xxx Назва
     const onceMatch = /^\/?once\s+(\d{1,2}:\d{2})\s+(https:\/\/meet\.google\.com\/[a-z0-9-]+)(?:\s+(.+))?$/i.exec(text);
     if (onceMatch) {
       const hhmm = onceMatch[1].padStart(5, '0');
@@ -2331,13 +2338,11 @@
       return;
     }
 
-    // 4c2. Діагностика та лог останніх подій
     if (/^(?:diag|log|лог|діагностика|диагностика)$/i.test(cleanCmd)) {
       await sendTelegram(formatDiagMessage());
       return;
     }
 
-    // 4d. Вирішити задачу з екрана: /ask [уточнення]
     const askMatch = /^\/?(?:ask|реши|виріши|розвяжи|розв'яжи|екран)(?:\s+([\s\S]+))?$/i.exec(text);
     if (askMatch) {
       if (!isInActiveCall()) {
@@ -2972,7 +2977,6 @@
     let lastError = null;
     const isBan = typeof location !== 'undefined' && document.title && false;
 
-    // 1. Швидка цепочка моделей Gemini з пропуском «втомлених» моделей на 3–15 хв.
     if (hasGemini) {
       const models = [...new Set([CONFIG.GEMINI_MODEL, ...(CONFIG.GEMINI_FALLBACK_MODELS || [])].filter(Boolean))];
       for (let i = 0; i < models.length; i++) {
@@ -2989,7 +2993,7 @@
           pushDiagLog(`Gemini ${modelName}: ${formatAiErrorShort(error)}`);
           if (status === 401 || status === 403 || /api key not valid/i.test(msg)) {
             cooldownModel(cdKey, 5 * 60 * 1000);
-            break; // Ключ невалідний — одразу йдемо до іншого провайдера
+            break;
           } else if (status === 404 || /not found|not supported/i.test(msg)) {
             cooldownModel(cdKey, 15 * 60 * 1000);
           } else if (status === 429 || status === 503 || /high demand|overloaded|unavailable|quota|rate|try again|timeout/i.test(msg)) {
@@ -3000,7 +3004,6 @@
       }
     }
 
-    // 2. OpenRouter безкоштовний авто-маршрутизатор (підтримує текст і картинки)
     if (hasOpenRouter && !isModelCoolingDown('openrouter:free')) {
       try {
         setStatus('Перемикаюсь на OpenRouter…', 'waiting');
@@ -3020,7 +3023,6 @@
       }
     }
 
-    // 3. Groq надшвидкий текстовий резерв
     if (hasGroq && !isModelCoolingDown('groq:default')) {
       try {
         setStatus('Перемикаюсь на Groq…', 'waiting');
@@ -3056,7 +3058,7 @@
     if (ownRaw && lower === ownRaw) return true;
     const ownWords = ownRaw ? ownRaw.split(/[^\p{L}]+/u).filter(w => w.length >= 2).map(normalizePhoneticUk) : [];
     const lineWordsForOwn = lower.split(/[^\p{L}]+/u).filter(w => w.length >= 2).map(normalizePhoneticUk);
-    // Ігноруємо окремий рядок-підпис мовця в Meet (напр. «Ilya Mozzherin» або «Мозжерін Ілля»)
+
     if (ownWords.length >= 2 && lineWordsForOwn.length === ownWords.length) {
       const a = [...ownWords].sort().join('|');
       const b = [...lineWordsForOwn].sort().join('|');
@@ -3073,7 +3075,7 @@
     const key = line.toLocaleLowerCase('uk-UA');
     const timestamp = NOW();
     const previous = STATE.recentLines.get(key);
-    // Google Meet тримає старі субтитри в DOM. Не переобробляємо старий рядок після TTL.
+
     if (STATE.processedCaptionKeys.has(key)) return;
     if (previous && timestamp - previous < 15 * 60 * 1000) return;
     STATE.processedCaptionKeys.add(key);
@@ -3119,8 +3121,7 @@
       const pairMatches = getMatches(`${prevBufLine} ${line}`);
       if (pairMatches.names.length) matches.names = pairMatches.names;
     }
-    // Ім'я запускає персональну обробку та AI. Загальні навчальні слова
-    // запускають лише одноразове сповіщення (без Gemini), незалежно від імені.
+
     const nameRecentlyCalled = STATE.lastNameTriggerAt && (timestamp - STATE.lastNameTriggerAt < 25000);
     const isFollowupQuestion = !matches.names.length && nameRecentlyCalled && (
       matches.prepare.length > 0 ||
@@ -3217,7 +3218,7 @@
       const rect = el.getBoundingClientRect();
       if (rect.width < 100 || rect.height < 20) return false;
       if (rect.top < vh * 0.35 || rect.bottom > vh - 30) return false;
-      // Новий Meet тримає кнопки мови/шрифту/налаштувань (3-5 кнопок) всередині блоку субтитрів, тому відсікаємо лише панель дзвінка.
+
       const btnCount = el.querySelectorAll('button,[role="button"]').length;
       if (btnCount >= 6) return false;
       const text = normalizeText(el.innerText || el.textContent || '');
@@ -3225,7 +3226,6 @@
     });
     if (candidate) return candidate;
 
-    // Запасний пошук за аватаркою спікера в нижній половині екрана (без прив'язки до data-iml чи googleusercontent).
     const captionImgs = [...document.querySelectorAll('img')].filter(img => {
       if (img.closest('#meet-ua-helper-host')) return false;
       const rect = img.getBoundingClientRect();
@@ -3483,7 +3483,6 @@
     const input = await ensureMeetChatOpen();
     if (!input) return false;
 
-    // Миттєва відправка без штучної затримки набору.
     setStatus('Відправляю в чат…', 'active');
 
     input.focus();
@@ -3513,8 +3512,6 @@
     const currentLine = normalizeText(lines[lines.length - 1] || '').toLocaleLowerCase('uk-UA');
     if (!currentLine) return false;
 
-    // Пряма перевірка присутності («Ілля, ти тут?», «ля тут?», «на місці?», «ти є?»):
-    // одразу піднімаємо руку на 30 с і питаємо в Telegram, чи писати в чат.
     const realTaskRe = /(скільки|задач|приклад|рівнян|доs+дошк|поясни|прочитай|перепиши|виріши|розв.?яж|тест|контрольн|самостійн|лабораторн|практичн|класрум|classroom|всеосвіт)/i;
     const directAttendanceCheck = /(ти\s+тут|ти\s+є|ты\s+тут|ты\s+здесь|на\s+місці|на\s+месте|присутн(?:ій|я|і|ий)?|є\s+тут|тут\?|є\?|ти\s+на\s+зв['’]?язку|мене\s+чуєш|чуєш\s+мене)/i.test(currentLine);
     if (directAttendanceCheck && currentLine.length <= 70 && !realTaskRe.test(currentLine)) {
@@ -3527,12 +3524,10 @@
     const recentThree = normalizeText(lines.slice(-3).join(' ')).toLocaleLowerCase('uk-UA');
     if (ROLLCALL_TASK_OR_QUESTION_RE.test(recentThree)) return false;
 
-    // Виключаємо прямі фрази, де ім'я просто вживають у розмові (приклади, звертання, обговорення).
     const lowerJoined = normalizeText(lines.join(' ')).toLocaleLowerCase('uk-UA');
     const explicitRollCall = /(перекличк|відмічаємось|відмітимось|відмічу\s+присутн|перевіряємо\s+присутн|кого\s+немає\s+сьогодні|присутні\s+на\s+уроці|відсутні\s+сьогодні)/i.test(lowerJoined);
     if (explicitRollCall) return true;
 
-    // Без явного слова «перекличка» рахуємо ТІЛЬКИ окремі чисті відповіді (жодних входжень усередині речень) і треба мінімум 3 поспіль.
     const standaloneReplies = lines.slice(0, -1).filter(item => {
       const t = normalizeText(item).toLocaleLowerCase('uk-UA').replace(/[.!,]+$/g, '').trim();
       if (!t || t.length > 18) return false;
@@ -3647,7 +3642,6 @@
     STATE.preparedPromise = promise;
   }
 
-  // --- Гарячі клавіші (ПК) ---
   function loadHotkeys() {
     try {
       const raw = (typeof GM_getValue === 'function') ? GM_getValue('meetmate_hotkeys', '') : localStorage.getItem('meetmate_hotkeys');
@@ -3731,9 +3725,6 @@
     });
   }
 
-  // =========================================================================
-  // Напівпрозора панель швидких відповідей (Quick-Answer HUD)
-  // =========================================================================
   function getMicButtonState() {
     const btn = findMicControlButton();
     if (!btn) return { btn: null, muted: null };
@@ -3876,9 +3867,6 @@
     return hud;
   }
 
-  // =========================================================================
-  // Тихий симулятор субтитрів (перевірка ВСЬОГО конвеєра БЕЗ мікрофона!)
-  // =========================================================================
   async function runFullLiveSelfTest(statusEl) {
     const out = [];
     let pass = 0, fail = 0, warn = 0;
@@ -3890,7 +3878,7 @@
     };
 
     try {
-      // 1–5. Meet DOM
+
       const inCall = isInActiveCall();
       rec(inCall, '1. Дзвінок Meet', inCall ? 'активний' : 'поза дзвінком', !inCall);
       rec(Boolean(findMicControlButton()), '2. Кнопка мікрофона', findMicControlButton() ? 'знайдено' : 'немає', !inCall);
@@ -3898,7 +3886,6 @@
       rec(Boolean(findCaptionsButton()), '4. Кнопка субтитрів', findCaptionsButton() ? 'знайдено' : 'немає', !inCall);
       rec(Boolean(STATE.captionsRoot), '5. Контейнер субтитрів', STATE.captionsRoot ? 'підключено' : 'очікує першу фразу', !inCall);
 
-      // 6. Trusted-Types безпечний HUD
       try {
         showQuickHud({ sourceLabel: 'Самотест', fastText: '✅ HUD працює (без innerHTML)', detailText: '' });
         const hudEl = document.getElementById('meetmate-quick-hud');
@@ -3908,7 +3895,6 @@
         rec(false, '6. Панель Quick-Answer HUD', String(e.message || e));
       }
 
-      // 7. Фонетика та анти-хибні
       const m1 = getMatches('Ілля відповідай');
       const m2 = getMatches('можерин ти тут');
       const m3 = getMatches('ля відповідай');
@@ -3921,36 +3907,30 @@
         `hit=${m1.names.length}/${m2.names.length}/${m3.names.length}, fp=${fp1.names.length + fp2.names.length + fp3.names.length}`
       );
 
-      // 8. Фільтр шуму UI Meet
       const nOk = isMeetUiNoiseLine('Організатор зустрічі') &&
         isMeetUiNoiseLine('Ще немає повідомлень чату') &&
         isMeetUiNoiseLine('Ilya Mozzherin') &&
         !isMeetUiNoiseLine('Ілля Мозжерін відповідай');
       rec(nOk, '8. Фільтр шуму панелі Meet', nOk ? 'чисто' : 'помилка фільтра');
 
-      // 9. Перекличка
       const rcOk = isRollCallContext({ names: ['Ілля'] }, ['Ілля, ти тут?']) &&
         !isRollCallContext({ names: ['Ілля'] }, ['Ілля, скільки буде 2 * 3?']);
       rec(rcOk, '9. Перекличка («ти тут?»)', rcOk ? 'OK' : 'помилка');
 
-      // 10. Ключові слова + розриви + анти-дубль
       const k1 = getMatches('сьогодні контроль на робота').keywords;
       const k2 = getMatches('самостійна робота').keywords;
       const k3 = getMatches('зайди в classroom зроби тест').keywords;
       rec(k1.length > 0 && k2.length === 1 && k3.length >= 2, '10. Ключові слова + розриви', `к/р=${k1.length}, с/р=${k2.length}, cls+test=${k3.length}`);
 
-      // 11. Анти-спам + очищення тексту
       const spOk = isSimilarTriggerLine('тест скільки буде два', 'тест скільки буде два помножити') &&
         !isSimilarTriggerLine('контрольна з математики', 'доброго ранку відкрийте зошити');
       const cl = cleanReadableText('**Відповідь:** \\frac{6}{3} = 2');
       rec(spOk && !cl.includes('**'), '11. Анти-спам + очищення тексту', `spam=${spOk}`);
 
-      // 12. Гарячі клавіші
       const hk = CONFIG.HOTKEYS || {};
       const allLatin = ['hud', 'mic', 'chat', 'hand'].every(k => hk[k] && !/[а-яА-ЯіїєґІЇЄҐ]/.test(hk[k]));
       rec(allLatin, '12. Гарячі клавіші (латиниця)', `HUD=${hk.hud} MIC=${hk.mic} CHAT=${hk.chat} HAND=${hk.hand}`);
 
-      // 13. Одноразові уроки + автоочищення минулої дати
       try {
         const backup = loadOneTimeLessons();
         saveOneTimeLessons([
@@ -3965,7 +3945,6 @@
         rec(false, '13. Одноразові уроки', String(e.message || e));
       }
 
-      // 14. Розклад + тиждень A/B
       try {
         const wt = typeof getCurrentWeekType === 'function' ? getCurrentWeekType(new Date()) : '?';
         const schedLen = Array.isArray(CONFIG.LESSON_SCHEDULE) ? CONFIG.LESSON_SCHEDULE.length : 0;
@@ -3974,15 +3953,12 @@
         rec(false, '14. Розклад і тиждень A/B', String(e.message || e));
       }
 
-      // 15. Валідація Meet URL
       const urlOk = isValidMeetUrl('https://meet.google.com/abc-defg-hij') && !isValidMeetUrl('https://evil.example.com/abc');
       rec(urlOk, '15. Валідація посилань Meet', urlOk ? 'OK' : 'пропустило чужий URL');
 
-      // 16. Щоденне Д/з форматер
       const hwMsg = formatDailyHomeworkMessage();
       rec(typeof hwMsg === 'string' && hwMsg.length > 5, '16. Форматер Д/з (/hw)', hwMsg.slice(0, 38));
 
-      // 17. Незалежні чернетки кнопок
       try {
         STATE.replyDrafts.set('t1', 'A');
         STATE.replyDrafts.set('t2', 'B');
@@ -3994,7 +3970,6 @@
         rec(false, '17. Незалежні чернетки кнопок', String(e.message || e));
       }
 
-      // 18. Сховище GM_setValue / GM_getValue
       try {
         const testVal = String(Date.now());
         if (typeof GM_setValue === 'function' && typeof GM_getValue === 'function') {
@@ -4007,15 +3982,12 @@
         rec(false, '18. Пам’ять Tampermonkey (GM)', String(e.message || e));
       }
 
-      // 19. Лічильник ШІ-арбітра за сьогодні
       const jCnt = Number((() => { try { return localStorage.getItem('mm_judge_cnt_' + getTodayKey()) || '0'; } catch (_) { return '0'; } })());
       rec(jCnt < 35, '19. Ліміт ШІ-арбітра (захист Groq)', `${jCnt}/35 викликів сьогодні`, jCnt >= 35);
 
-      // 20. Чат-поле Meet (тільки якщо в дзвінку)
       const chatInp = findMeetChatInput();
       rec(Boolean(chatInp), '20. Поле чату Meet', chatInp ? 'знайдено' : 'чат зараз закритий (ок)', true);
 
-      // 21. Cloud /health + безпека
       if (isCloudMode()) {
         const t0 = performance.now();
         try {
@@ -4030,7 +4002,6 @@
         rec(false, '21. Worker /health', 'Cloud Mode не підключено', true);
       }
 
-      // 22. Живий бенчмарк ШІ (fast-path + телеметрія)
       if (CONFIG.SEND_TO_GEMINI && (isCloudMode() || hasAnyAiAccess())) {
         const t0 = performance.now();
         const ans = await askGemini('Скільки буде 2 * 3? Відповідай 1 коротким реченням.', null, {
@@ -4159,18 +4130,15 @@
     input.focus();
   }
 
-  // =========================================================================
-  // Кастомізація вигляду (як у CODM: масштаб, позиція, фон, прозорість, яскравість)
-  // =========================================================================
   const DEFAULT_UI_THEME = {
     collapsed: false,
-    scale: 100,       // 65..135 (%)
-    opacity: 90,      // 25..100 (%)
-    brightness: 100,  // 40..130 (%)
-    corner: 'br',     // br | bl | tr | tl
-    bgImage: '',      // compressed JPEG dataURL
-    panelPos: null,   // { left, top } for drag-and-drop
-    hudPos: null      // { left, top } for drag-and-drop
+    scale: 100,
+    opacity: 90,
+    brightness: 100,
+    corner: 'br',
+    bgImage: '',
+    panelPos: null,
+    hudPos: null
   };
   function loadUiTheme() {
     try {
@@ -4247,7 +4215,7 @@
   }
 
   function parseIcsMeetEvents(icsText) {
-    // Розгортаємо перенесення довгих рядків RFC 5545
+
     const unfolded = String(icsText || '').replace(/\r?\n[ \t]/g, '');
     const blocks = unfolded.split(/BEGIN:VEVENT/i).slice(1);
     const dayMap = { MO: 1, TU: 2, WE: 3, TH: 4, FR: 5, SA: 6, SU: 7 };
@@ -4345,7 +4313,7 @@
         islandEl.style.opacity = String(op);
         if (theme.collapsed) islandEl.style.display = 'none';
       }
-      // Mini floating pill when collapsed
+
       let mini = host.shadowRoot ? host.shadowRoot.querySelector('#mm-mini-pill') : null;
       if (theme.collapsed) {
         if (!mini && host.shadowRoot) {
@@ -4373,7 +4341,6 @@
       }
     }
 
-    // Apply matching theme to Quick-Answer HUD
     const hud = document.getElementById('meetmate-quick-hud');
     if (hud) {
       if (theme.hudPos && Number.isFinite(theme.hudPos.left) && Number.isFinite(theme.hudPos.top)) {
@@ -4523,7 +4490,6 @@
     return `${m.provider}${sec ? ' · ' + sec : ''}${skip}`;
   }
 
-  // Молнієносний ШІ-арбітр (ТІЛЬКИ на спірних натяках, не частіше 1 разу на 12 с — через Groq fast-path < 1 с)
   async function aiJudgeAmbiguousCall(latestLine) {
     const now = NOW();
     if (!CONFIG.SEND_TO_GEMINI || !isCloudMode()) return;
@@ -4531,7 +4497,7 @@
     try {
       const jk = 'mm_judge_cnt_' + getTodayKey();
       const jc = Number(localStorage.getItem(jk) || '0');
-      if (jc >= 35) return; // Бережемо добовий ліміт Groq (100 RPD) для справжніх швидких відповідей!
+      if (jc >= 35) return;
       localStorage.setItem(jk, String(jc + 1));
     } catch (_) {}
     if (STATE.lastNameTriggerAt && now - STATE.lastNameTriggerAt < 10000) return;
@@ -4651,13 +4617,10 @@
       context || line
     ].join('\n');
 
-    // Надсилаємо ОДНЕ чітке сповіщення замість двох дублікатів (менше спаму в Telegram).
     const noticePromise = CONFIG.SEND_RAW_CONTEXT_TO_TELEGRAM
       ? sendTelegram(notice)
       : sendTelegram(`${urgentHeader} (${localTime}) — ${matchText}.`);
 
-    // Загальнокласне ключове слово — лише сигнал на панелі/в Telegram.
-    // Не викликаємо Gemini, не робимо скриншот і не надсилаємо AI-відповідь.
     if (!hasName) {
       setStatus(`Навчальна подія: ${matches.keywords.join(', ')}`, 'alert');
       await noticePromise;
@@ -4705,7 +4668,7 @@
               }));
 
       const fastTask = fastSourcePromise.then(async reply => {
-        if (!reply || NOW() - eventTimestamp > 45000) return; // Не надсилати відповіді на застарілі фрази.
+        if (!reply || NOW() - eventTimestamp > 45000) return;
         const cleanReply = reply.slice(0, CONFIG.AI_REPLY_MAX_CHARS);
         const _aiTag = formatAiDebugTag();
         showQuickHud({ fastText: cleanReadableText(cleanReply), sourceLabel: _aiTag || (screenFrame ? 'Екран + субтитри' : 'Субтитри') });
@@ -4786,7 +4749,7 @@
     if (findLeaveButton()) return true;
     if (STATE.captionsRoot && document.body.contains(STATE.captionsRoot)) return true;
     if (document.querySelector('[data-participant-id]')) return true;
-    // Додаткова перевірка (UK / RU / EN): кнопки руки чи субтитрів бувають лише всередині дзвінка.
+
     return !!findButtonByLabel(/підняти руку|опустити руку|поднять руку|опустить руку|raise hand|lower hand|увімкнути субтитри|вимкнути субтитри|включить субтитры|выключить субтитры|субтитри|субтитры|captions/i);
   }
 
@@ -4805,7 +4768,6 @@
   async function maybeEnableCaptions() {
     if (!CONFIG.AUTO_ENABLE_CAPTIONS || STATE.captionsEnableBusy || STATE.captionsConfirmedOn || !isInActiveCall()) return;
 
-    // Якщо субтитри вже знайдено на сторінці або кнопка вже натиснута — нічого не робимо.
     const existingRoot = findCaptionsRoot();
     if (existingRoot) {
       STATE.captionsConfirmedOn = true;
@@ -4851,7 +4813,7 @@
             /субтитри в реальному часі|✓|✔/i.test(itemText);
 
           if (alreadyOn) {
-            // Субтитри вже увімкнені — просто закриваємо меню, не перемикаючи їх назад.
+
             document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true }));
             STATE.captionsConfirmedOn = true;
             setStatus('Субтитри вже увімкнені', 'active');
@@ -4903,7 +4865,6 @@
       }
     }
 
-    // Запасний пошук для мобільного/планшетного Meet: плашка з числом у правому верхньому кутку.
     const vw = window.innerWidth || 1000;
     const topBadges = [...document.querySelectorAll('button, [role="button"], span, div')];
     for (const el of topBadges) {
@@ -5069,7 +5030,7 @@
     clearTranscriptBackup();
     await sendTelegram(reasonText);
     await SLEEP(1200);
-    // Переходимо на чисту вкладку meet.google.com, щоб чекати наступний урок за розкладом.
+
     window.location.assign('https://meet.google.com/');
   }
 
@@ -5095,7 +5056,6 @@
     if (STATE.leftCallTriggered || !isInActiveCall()) return;
     maybeSendScheduledEndSummary();
 
-    // 1. Реакція на різке зменшення людей (тривога або відпустили раніше).
     if (CONFIG.DROP_ACTION !== 'off') {
       const count = getParticipantCount();
       if (count !== null) {
@@ -5124,7 +5084,6 @@
       }
     }
 
-    // 2. Страховка: вихід після кінця уроку за розкладом (якщо немає спареного уроку за тим же URL).
     if (CONFIG.AUTO_LEAVE_AT_END && CONFIG.SCHEDULE_ENABLED) {
       const now = new Date();
       const day = now.getDay() === 0 ? 7 : now.getDay();
@@ -5199,11 +5158,8 @@
     return item.day === day && (!item.week || item.week === weekType);
   }
 
-  // =========================================================================
-  // Тижневий архів конспектів (по предметах) + Нд-дайджест + скидання Пн 06:00 + експорт
-  // =========================================================================
   function getIsoWeekKey(d = new Date()) {
-    // Зсув на 6 годин назад, щоб скидання відбувалось саме у понеділок о 06:00!
+
     const shifted = new Date(d.getTime() - 6 * 3600 * 1000);
     const utc = new Date(Date.UTC(shifted.getFullYear(), shifted.getMonth(), shifted.getDate()));
     const dayNum = utc.getUTCDay() || 7;
@@ -5219,7 +5175,7 @@
       const raw = (typeof GM_getValue === 'function') ? GM_getValue('meetmate_weekly_notes', '') : localStorage.getItem('meetmate_weekly_notes');
       const data = raw ? (typeof raw === 'string' ? JSON.parse(raw) : raw) : null;
       if (!data || data.weekKey !== curWeek || typeof data.subjects !== 'object') {
-        // Понеділок після 06:00 -> автоматичне очищення минулого тижня!
+
         const fresh = { weekKey: curWeek, subjects: {}, digestSent: false };
         saveWeeklyNotes(fresh);
         return fresh;
@@ -5315,12 +5271,6 @@
     setTimeout(() => URL.revokeObjectURL(url), 1500);
   }
 
-  // =========================================================================
-  // Налаштування мови в Telegram: (1) мова повідомлень у чат Meet, (2) мова команд
-  // =========================================================================
-  // =========================================================================
-  // Підключення до уроку за назвою або сленгом з Telegram (матеша -> Алгебра + Геометрія)
-  // =========================================================================
   function getUniqueScheduledLessons() {
     const all = [...loadOneTimeLessons(), ...(CONFIG.LESSON_SCHEDULE || [])];
     const seen = new Set();
@@ -5342,8 +5292,17 @@
     if (!force && STATE.lastSchedSyncAt && now - STATE.lastSchedSyncAt < 5 * 60 * 1000) return false;
     STATE.lastSchedSyncAt = now;
     try {
-      const lessons = getUniqueScheduledLessons();
-      if (!lessons.length) return false;
+      const all = [...loadOneTimeLessons(), ...(CONFIG.LESSON_SCHEDULE || [])].filter(it => it && it.url && isValidMeetUrl(it.url));
+      if (!all.length) return false;
+      const lessons = all.slice(0, 80).map(it => ({
+        subject: String(it.subject || 'Урок').trim().slice(0, 60),
+        url: String(it.url).trim(),
+        day: Number(it.day || 0),
+        start: String(it.start || ''),
+        end: String(it.end || ''),
+        week: (it.week === 'A' || it.week === 'B') ? it.week : 'ALL',
+        date: String(it.date || '')
+      }));
       const res = await cloudPost('/api/syncSchedule', { lessons }, 10000);
       return Boolean(res && res.ok);
     } catch (_) {
@@ -5467,7 +5426,7 @@
     const p = loadLangPrefs();
     const clean = String(text || '').trim();
     if (!clean) return '';
-    // If target is Ukrainian and text has clear Russian-only letters/words, translate quickly via groq-fast!
+
     const looksRu = /[ыэёъ]/i.test(clean) || /\b(?:у меня|проблемы|привет|спасибо|сейчас|извините|не работает|микрофон|подождите|секунду|хорошо|понял|здесь|тут я)\b/i.test(clean);
     const looksUk = /[іїєґ]/i.test(clean) || /\b(?:у мене|проблеми|привіт|дякую|зараз|вибачте|не працює|мікро|зачекайте|секунду|добре|зрозумів)\b/i.test(clean);
     const needTranslate = (p.chatLang === 'uk' && looksRu) || (p.chatLang === 'ru' && looksUk);
@@ -5519,7 +5478,7 @@
 
   async function maybeSendSundayWeeklyDigest() {
     const now = new Date();
-    // Неділя після 19:00 — відправляємо повний тижневий конспект у Telegram (1 раз на тиждень)
+
     if (now.getDay() !== 0 || now.getHours() < 19) return;
     const store = loadWeeklyNotes();
     if (store.digestSent) return;
@@ -5534,7 +5493,6 @@
     }
   }
 
-  // --- Одноразові уроки (автоматично видаляються після закінчення дня) ---
   function loadOneTimeLessons() {
     try {
       const raw = (typeof GM_getValue === 'function') ? GM_getValue('meetmate_onetime', '') : localStorage.getItem('meetmate_onetime');
@@ -5632,7 +5590,7 @@
     if (!CONFIG.AUTO_JOIN || isSchedulePaused() || isInActiveCall() || STATE.lobbyTimeoutHandled) return;
     if (!/^\/[a-z]{3}-[a-z]{4}-[a-z]{3}/i.test(location.pathname)) return;
     const bodyText = normalizeText(document.body ? document.body.innerText : '').toLocaleLowerCase('uk-UA');
-    // Тільки якщо текст реального лобі дійсно видно на екрані прямо зараз (НІКОЛИ не викидаємо з активного уроку!).
+
     const inLobbyText = /(зачекайте, скоро вас приєднають|попросили приєднатися|asking to join|you'll join the call when someone lets you in|ожидание организатора|скоро вас впустят|подождите, скоро вас подключат)/i.test(bodyText);
     if (!inLobbyText || document.querySelector('[data-participant-id]') || findLeaveButton()) {
       STATE.lobbyEnteredAt = 0;
@@ -5703,7 +5661,7 @@
     if (btn.getAttribute('data-is-muted') === 'false') return true;
     if (btn.getAttribute('data-is-muted') === 'true') return false;
     const label = normalizeText(`${btn.getAttribute('aria-label') || ''} ${btn.getAttribute('title') || ''}`).toLocaleLowerCase('uk-UA');
-    if (turnOffPattern.test(label)) return true; // Кнопка пропонує вимкнути -> зараз увімкнено
+    if (turnOffPattern.test(label)) return true;
     return false;
   }
 
@@ -5806,7 +5764,6 @@
     void syncScheduleToCloud(false);
     maybeOpenScheduledLesson();
 
-    // Автоматично підтверджуємо вікно «Эта видеовстреча записывается / Ця відеозустріч записується»
     const recDialogs = [...document.querySelectorAll('[role="dialog"], [role="alertdialog"]')];
     for (const dlg of recDialogs) {
       const dTxt = (dlg.innerText || '').toLocaleLowerCase('uk-UA');
