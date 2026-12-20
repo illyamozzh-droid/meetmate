@@ -1,12 +1,15 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      2.1.0
+// @version      2.1.1
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
+// @match        https://*.zoom.us/myhome*
 // @match        https://*.zoom.us/wc/*
 // @match        https://*.zoom.us/j/*
+// @match        https://*.zoom.us/s/*
+// @match        https://*.zoom.us/meeting/*
 // @run-at       document-idle
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
@@ -4360,7 +4363,7 @@
       }
 
       const report = [
-        `🧪 Повна автоперевірка ${CONFIG.APP_NAME || 'MeetMate'} (v2.1.0 — 45 пунктів)`,
+        `🧪 Повна автоперевірка ${CONFIG.APP_NAME || 'MeetMate'} (v2.1.1 — 45 пунктів)`,
         `Підсумок: ✅ ${pass} | ❌ ${fail} | ⚠️ ${warn}`,
         '',
         ...out
