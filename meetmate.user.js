@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      1.8.9
+// @version      1.9.1
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @run-at       document-idle
@@ -2090,17 +2090,18 @@
       const prompt = [
         `Учень дав доручення під час уроку в Google Meet: "${instruction}"`,
         `Мова повідомлення для чату Meet: ${chatLangName}.`,
-        'Передай в chatDraft ТОЧНО той сенс, який попросив учень (НІЧОГО не вигадуй від себе!). Якщо просили написати про проблеми з мікро — так і напиши.',
+        'Передай у chatDraft ТОЧНО той сенс, який попросив учень (НІЧОГО не вигадуй від себе!).',
         'Поверни ТІЛЬКИ валідний JSON без Markdown у такому форматі:',
-        '{"raiseHand": true/false, "openChat": true/false, "chatDraft": "коротке ввічливе повідомлення для вчителя або порожній рядок", "note": "що саме ти зробив/підготував (1 коротке речення)"}'
+        '{"mic":"keep","cam":"keep","raiseHand":false,"openChat":false,"captions":"keep","sendSummary":false,"leave":false,"chatDraft":"","note":"1 коротке речення українською що зробив"}',
+        'Правила для полів: mic/cam/captions = "on" | "off" | "keep". Якщо не просили — залишай "keep" або false.'
       ].join('\n');
       try {
         const raw = await askGemini(prompt, null, {
           fast: true,
           thinkingLevel: 'low',
-          maxOutputTokens: 220,
+          maxOutputTokens: 260,
           timeout: 6500,
-          systemInstruction: 'Ти диспетчер дій у Google Meet. Відповідай ВИКЛЮЧНО одним JSON-об’єктом без ``` та зайвих слів.'
+          systemInstruction: 'Ти диспетчер дій у Google Meet. Відповідай ВИКЛЮЧНО одним JSON-об’єктом без ``` та зайвого тексту.'
         });
         const jsonM = /\{[\s\S]*\}/.exec(String(raw || ''));
         const plan = jsonM ? JSON.parse(jsonM[0]) : null;
@@ -2108,15 +2109,62 @@
           await sendTelegram('⚠️ ШІ не зміг розібрати план — спробуй сформулювати коротше.');
           return;
         }
+
         const done = [];
+        // Мікрофон (тільки якщо стан відрізняється від бажаного!)
+        if (plan.mic === 'on' || plan.mic === 'off') {
+          const { btn, muted } = getMicButtonState();
+          if (btn) {
+            if ((plan.mic === 'on' && muted === true) || (plan.mic === 'off' && muted === false) || muted === null) {
+              btn.click();
+              done.push(plan.mic === 'on' ? 'увімкнув мікрофон 🎙' : 'вимкнув мікрофон 🔇');
+            }
+          }
+        }
+        // Камера (тільки якщо стан відрізняється від бажаного!)
+        if (plan.cam === 'on' || plan.cam === 'off') {
+          const cBtn = findCameraControlButton();
+          if (cBtn) {
+            const cLabel = normalizeText(cBtn.getAttribute('aria-label') || cBtn.title || '').toLocaleLowerCase('uk-UA');
+            const cMutedAttr = cBtn.getAttribute('data-is-muted');
+            let camOff = null;
+            if (cMutedAttr === 'true') camOff = true;
+            else if (cMutedAttr === 'false') camOff = false;
+            else if (/увімкнути камеру|включить камеру|turn on camera/.test(cLabel)) camOff = true;
+            else if (/вимкнути камеру|выключить камеру|turn off camera/.test(cLabel)) camOff = false;
+            if ((plan.cam === 'on' && camOff === true) || (plan.cam === 'off' && camOff === false) || camOff === null) {
+              cBtn.click();
+              done.push(plan.cam === 'on' ? 'увімкнув камеру 📹' : 'вимкнув камеру 🚫');
+            }
+          }
+        }
+        // Рука
         if (plan.raiseHand) {
           const hb = findButtonByLabel(/підняти руку|raise hand|поднять руку/i);
-          if (hb && hb.getAttribute('aria-pressed') !== 'true') { hb.click(); done.push('підняв руку ✋'); }
+          if (hb && hb.getAttribute('aria-pressed') !== 'true') {
+            hb.click();
+            done.push('підняв руку ✋');
+          }
         }
+        // Субтитри
+        if (plan.captions === 'on' || plan.captions === 'off') {
+          const capBtn = findCaptionsButton();
+          if (capBtn) {
+            capBtn.click();
+            done.push(plan.captions === 'on' ? 'увімкнув субтитри 💬' : 'вимкнув субтитри');
+          }
+        }
+        // Відкрити чат
         if (plan.openChat) {
           await ensureMeetChatOpen();
           done.push('відкрив чат 💬');
         }
+        // Конспект
+        if (plan.sendSummary) {
+          runBg(() => handleTelegramTextCommand('/конспект'));
+          done.push('запустив конспект 📚');
+        }
+
         const statusLine = done.length ? `✅ Виконав: ${done.join(', ')}\n` : '';
         const draft = String(plan.chatDraft || '').trim();
         if (draft) {
@@ -2141,6 +2189,10 @@
           );
         } else {
           await sendTelegram(`🤖 ${statusLine}${plan.note || 'Готово!'}`);
+        }
+
+        if (plan.leave) {
+          await leaveCallAndReset('🚪 Вийшов із Google Meet за командою /ші.');
         }
       } catch (e) {
         await sendTelegram('❌ Помилка /ші: ' + String(e.message || e));
@@ -4028,7 +4080,7 @@
       }
 
       const report = [
-        `🧪 Повна автоперевірка ${CONFIG.APP_NAME || 'MeetMate'} (v1.8.5 — 22 пункти)`,
+        `🧪 Повна автоперевірка ${CONFIG.APP_NAME || 'MeetMate'} (v1.9.0 — 22 пункти)`,
         `Підсумок: ✅ ${pass} | ❌ ${fail} | ⚠️ ${warn}`,
         '',
         ...out
@@ -5017,29 +5069,38 @@
   async function leaveCallAndReset(reasonText) {
     if (STATE.leftCallTriggered) return;
     STATE.leftCallTriggered = true;
-    setStatus('Готую конспект і виходжу…', 'alert');
+    setStatus('Вимикаю камеру/мікрофон і виходжу…', 'alert');
+    try { ensureMicAndCameraOff(true); } catch (_) {}
 
-    const finalFrame = (CONFIG.AUTO_SEND_LESSON_SUMMARY && CONFIG.SUMMARY_ON_LEAVE && !STATE.summarySentForCall)
-      ? capturePresentationFrame()
-      : null;
-
-    if (CONFIG.AUTO_SEND_LESSON_SUMMARY && CONFIG.SUMMARY_ON_LEAVE && !STATE.summarySentForCall) {
-      let waitMs = 0;
-      while (STATE.summaryInProgress && waitMs < 25000) {
-        await SLEEP(400);
-        waitMs += 400;
-      }
-      if (!STATE.summarySentForCall) {
-        await generateAndSendLessonSummary({ preCapturedFrame: finalFrame });
-      }
+    const hasSummaryMaterial = STATE.lessonTranscript.length >= 3 || STATE.slideFrames.length >= 1;
+    if (CONFIG.AUTO_SEND_LESSON_SUMMARY && CONFIG.SUMMARY_ON_LEAVE && !STATE.summarySentForCall && hasSummaryMaterial) {
+      const finalFrame = capturePresentationFrame();
+      try {
+        await Promise.race([
+          (async () => {
+            let waitMs = 0;
+            while (STATE.summaryInProgress && waitMs < 8000) {
+              await SLEEP(300);
+              waitMs += 300;
+            }
+            if (!STATE.summarySentForCall) {
+              await generateAndSendLessonSummary({ preCapturedFrame: finalFrame });
+            }
+          })(),
+          SLEEP(10000)
+        ]);
+      } catch (_) {}
     }
 
+    try { ensureMicAndCameraOff(true); } catch (_) {}
     const leaveBtn = findLeaveButton();
     if (leaveBtn) leaveBtn.click();
 
     clearTranscriptBackup();
-    await sendTelegram(reasonText);
-    await SLEEP(1200);
+    try {
+      await Promise.race([sendTelegram(reasonText), SLEEP(2500)]);
+    } catch (_) {}
+    await SLEEP(600);
 
     window.location.assign('https://meet.google.com/');
   }
@@ -5654,14 +5715,14 @@
 
   function findMicControlButton() {
     return findControlButton(
-      /(turn on microphone|turn off microphone|увімкнути мікрофон|вимкнути мікрофон|включить микрофон|выключить микрофон|mute microphone|unmute microphone)/i,
+      /(turn on microphone|turn off microphone|увімкнути мікрофон|вимкнути мікрофон|включить микрофон|выключить микрофон|отключить микрофон|mute microphone|unmute microphone)/i,
       /(налаштування|параметри|settings|options|menu|меню|додатков|more)/i
     );
   }
 
   function findCameraControlButton() {
     return findControlButton(
-      /(turn on camera|turn off camera|увімкнути камеру|вимкнути камеру|включить камеру|выключить камеру|turn on video|turn off video)/i,
+      /(turn on camera|turn off camera|увімкнути камеру|вимкнути камеру|включить камеру|выключить камеру|отключить камеру|turn on video|turn off video)/i,
       /(налаштування|параметри|settings|options|menu|меню|ефект|effect|фон|background|more)/i
     );
   }
@@ -5695,6 +5756,7 @@
 
   function findButtonByLabel(pattern) {
     return [...document.querySelectorAll('button,[role="button"]')].find(element => {
+      if (element.closest('#meet-ua-helper-host')) return false;
       const label = normalizeText([
         element.getAttribute('aria-label') || '',
         element.getAttribute('title') || '',
@@ -5704,19 +5766,21 @@
     }) || null;
   }
 
-  function ensureMicAndCameraOff() {
+  function ensureMicAndCameraOff(forceBoth = false) {
     let clicked = false;
-    if (CONFIG.AUTO_MUTE_MIC_BEFORE_JOIN) {
-      const micOnButton = findButtonByLabel(/turn off microphone|вимкнути мікрофон|отключить микрофон|mute microphone/i);
-      if (micOnButton) {
-        micOnButton.click();
+    if (forceBoth || CONFIG.AUTO_MUTE_MIC_BEFORE_JOIN) {
+      const micBtn = findMicControlButton();
+      const micOn = micBtn ? isControlButtonOn(micBtn, /(вимкнути|turn off|выключить|отключить|mute)/i) : false;
+      if (micBtn && micOn) {
+        micBtn.click();
         clicked = true;
       }
     }
-    if (CONFIG.AUTO_TURN_CAMERA_OFF_BEFORE_JOIN) {
-      const cameraOnButton = findButtonByLabel(/turn off camera|вимкнути камеру|отключить камеру|turn off video/i);
-      if (cameraOnButton) {
-        cameraOnButton.click();
+    if (forceBoth || CONFIG.AUTO_TURN_CAMERA_OFF_BEFORE_JOIN) {
+      const camBtn = findCameraControlButton();
+      const camOn = camBtn ? isControlButtonOn(camBtn, /(вимкнути|turn off|выключить|отключить)/i) : false;
+      if (camBtn && camOn) {
+        camBtn.click();
         clicked = true;
       }
     }
@@ -5757,7 +5821,14 @@
 
     ensureParticipantName();
     if (ensureMicAndCameraOff()) {
+      STATE.muteCheckTicks = (STATE.muteCheckTicks || 0) + 1;
       setStatus('Вимикаю мікрофон і камеру…', 'waiting');
+      return;
+    }
+    const camNow = findCameraControlButton();
+    const camStillOn = camNow ? isControlButtonOn(camNow, /(вимкнути|turn off|выключить|отключить)/i) : false;
+    if (CONFIG.AUTO_TURN_CAMERA_OFF_BEFORE_JOIN && camStillOn && (STATE.muteCheckTicks || 0) < 5) {
+      STATE.muteCheckTicks = (STATE.muteCheckTicks || 0) + 1;
       return;
     }
 
@@ -5834,10 +5905,12 @@
       const targetBtn = event.target && event.target.closest ? event.target.closest('button,[role="button"]') : null;
       if (!targetBtn || targetBtn.closest('#meet-ua-helper-host')) return;
       const leaveBtn = findLeaveButton();
-      if (leaveBtn && targetBtn === leaveBtn && CONFIG.AUTO_SEND_LESSON_SUMMARY && CONFIG.SUMMARY_ON_LEAVE && !STATE.summarySentForCall && (STATE.lessonTranscript.length >= 1 || STATE.slideFrames.length >= 1 || document.querySelector('video'))) {
+      if (leaveBtn && targetBtn === leaveBtn && CONFIG.AUTO_SEND_LESSON_SUMMARY && CONFIG.SUMMARY_ON_LEAVE && !STATE.summarySentForCall && (STATE.lessonTranscript.length >= 3 || STATE.slideFrames.length >= 1)) {
         event.preventDefault();
         event.stopPropagation();
         leaveCallAndReset('🚪 Ти натиснув вихід — конспект надіслано, вийшов із Google Meet.');
+      } else if (leaveBtn && targetBtn === leaveBtn) {
+        try { ensureMicAndCameraOff(true); } catch (_) {}
       }
     }, true);
 
