@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      1.9.3
+// @version      1.9.4
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @run-at       document-idle
@@ -4286,7 +4286,7 @@
       }
 
       const report = [
-        `🧪 Повна автоперевірка ${CONFIG.APP_NAME || 'MeetMate'} (v1.9.3 — 45 пунктів)`,
+        `🧪 Повна автоперевірка ${CONFIG.APP_NAME || 'MeetMate'} (v1.9.4 — 45 пунктів)`,
         `Підсумок: ✅ ${pass} | ❌ ${fail} | ⚠️ ${warn}`,
         '',
         ...out
@@ -5432,7 +5432,7 @@
   }
 
   function lessonMatchesDayAndWeek(item, day, weekType) {
-    return item.day === day && (!item.week || item.week === weekType);
+    return item.day === day && (!item.week || String(item.week).toUpperCase() === 'ALL' || item.week === weekType);
   }
 
   function getIsoWeekKey(d = new Date()) {
