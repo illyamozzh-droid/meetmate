@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      2.2.0
+// @version      2.2.2
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -2292,13 +2292,13 @@
         return;
       }
 
-      if (/(?:конспект|підсумок|итог|саммари|запиши\s+урок)/i.test(text)) {
+      if (/(?:конспект|підсумок|підсумки|итог|итоги|саммари|резюме|запиши\s+урок|сделай\s+конспект|зроби\s+конспект)/i.test(text)) {
         const isWeek = (allowUk && /тиждень|тижня|усі|всі/i.test(text)) || (allowRu && /недел|все/i.test(text));
         await handleTelegramTextCommand(isWeek ? '/week' : '/конспект');
         return;
       }
 
-      if (/(?:що\s+було|что\s+было|пропустив|пропустил|про\s+що\s+мова|о\s+ч[её]м\s+речь|перескаж)/i.test(text)) {
+      if (/(?:що\s+було|что\s+было|пропустив|пропустил|про\s+що\s+мова|о\s+ч[её]м\s+речь|перескаж|перекаж|вкратце|коротко)/i.test(text)) {
         await handleTelegramTextCommand('/recap');
         return;
       }
@@ -2308,13 +2308,34 @@
         return;
       }
 
-      if (/(?:екран|экран|виріши|реши|розв.?яж|підкажи|подскажи|допоможи|помоги)/i.test(text)) {
+      if (/(?:екран|экран|виріши|реши|розв.?яж|підкажи|подскажи|помоги\s+с\s+задач|допоможи\s+з\s+задач)/i.test(text)) {
         await handleTelegramTextCommand('/ask');
         return;
       }
 
-      if (/(?:вийди|выйди|покинь|закрий\s+урок|закрой\s+урок|вимкни\s+урок|выключи\s+урок|виходь|уходи)/i.test(text)) {
+      if (/(?:вийди|выйди|покинь|закрий\s+урок|закрой\s+урок|вимкни\s+урок|выключи\s+урок|виходь|уходи|выходи|выход|вихід|закончи|закінчи|ливай)/i.test(text)) {
         await handleTelegramTextCommand('/leave');
+        return;
+      }
+      const cleanNat = text.toLowerCase().replace(/[!?.…,;:]+$/g, '').trim();
+      if (/(?:статус|состояние|стан|как\s+там|як\s+там|що\s+на\s+уроц|что\s+на\s+урок|ти\s+тут|ты\s+тут|працюєш|работаешь|живой|живий)/i.test(cleanNat)) {
+        await handleTelegramTextCommand('/status');
+        return;
+      }
+      if (/(?:останні|последние|субтитр|що\s+казали|что\s+говорили|що\s+сказав|что\s+сказал|текст\s+урок|що\s+було\s+в\s+чаті)/i.test(cleanNat)) {
+        await handleTelegramTextCommand('/last');
+        return;
+      }
+      if (/(?:діагностик|диагностик|самоперевірк|самопроверк|проверь\s+все|перевір\s+усе|проверь\s+скрипт|перевір\s+скрипт|\bлог[и]?\b|\bтест\b)/i.test(cleanNat)) {
+        await handleTelegramTextCommand('/diag');
+        return;
+      }
+      if (/(?:пауза|на\s+паузу|стоп\s+розклад|стоп\s+расписание|останови\s+расписание|зупини\s+розклад|выключи\s+расписание|вимкни\s+розклад)/i.test(cleanNat)) {
+        await handleTelegramTextCommand('/pause');
+        return;
+      }
+      if (/(?:віднови|продовж|возобнови|продолжи|зніми\s+паузу|сними\s+паузу|включи\s+розклад|увімкни\s+розклад|включи\s+расписание)/i.test(cleanNat)) {
+        await handleTelegramTextCommand('/resume');
         return;
       }
     }
@@ -2523,7 +2544,7 @@
     }
 
     // 5. Статус (показує учасників, останні 5 рядків, скрін екрана та що зараз на уроці)
-    if (/^(?:статус|status)$/i.test(cleanCmd)) {
+    if (/^(?:статус(?:\s+урок[ау])?|status)[!?.…]*$/i.test(cleanCmd)) {
       const lesson = getCurrentScheduledLesson();
       const count = getParticipantCount();
       const lastLines = STATE.buffer.slice(-5).map(item => `  ${item.text}`).join('\n') || '  (поки немає)';
@@ -4363,7 +4384,7 @@
       }
 
       const report = [
-        `🧪 Повна автоперевірка ${CONFIG.APP_NAME || 'MeetMate'} (v2.2.0 — 45 пунктів)`,
+        `🧪 Повна автоперевірка ${CONFIG.APP_NAME || 'MeetMate'} (v2.2.2 — 45 пунктів)`,
         `Підсумок: ✅ ${pass} | ❌ ${fail} | ⚠️ ${warn}`,
         '',
         ...out
