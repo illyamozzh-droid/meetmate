@@ -1,9 +1,12 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      1.9.4
+// @version      2.1.0
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
+// @match        https://app.zoom.us/*
+// @match        https://*.zoom.us/wc/*
+// @match        https://*.zoom.us/j/*
 // @run-at       document-idle
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
@@ -19,6 +22,7 @@
 
 (() => {
   'use strict';
+  const IS_ZOOM = /(?:^|\.)zoom\.us$/i.test(location.hostname || '');
 
   const CONFIG = {
     APP_NAME: 'MeetMate',
@@ -117,6 +121,7 @@
 
     TG_POLL_INTERVAL_MS: 1800,
     AUTO_LEAVE_AT_END: true,
+    PC_MODE: false,
     LEAVE_AFTER_END_MINUTES: 2,
 
     SCHEDULE_ENABLED: true,
@@ -154,6 +159,7 @@
       if (typeof saved.PARTICIPANT_NAME === 'string' && saved.PARTICIPANT_NAME.trim()) CONFIG.PARTICIPANT_NAME = saved.PARTICIPANT_NAME.trim();
       if (Array.isArray(saved.NAME_TRIGGERS) && saved.NAME_TRIGGERS.length) CONFIG.NAME_TRIGGERS = saved.NAME_TRIGGERS;
       if (typeof saved.AUTO_LEAVE_AT_END === 'boolean') CONFIG.AUTO_LEAVE_AT_END = saved.AUTO_LEAVE_AT_END;
+      if (typeof saved.PC_MODE === 'boolean') CONFIG.PC_MODE = saved.PC_MODE;
       if (Number.isFinite(Number(saved.SILENCE_ALERT_MIN)) && Number(saved.SILENCE_ALERT_MIN) >= 0) CONFIG.SILENCE_ALERT_MIN = Number(saved.SILENCE_ALERT_MIN);
       if (Number.isFinite(Number(saved.LOBBY_TIMEOUT_MIN)) && Number(saved.LOBBY_TIMEOUT_MIN) >= 1) CONFIG.LOBBY_TIMEOUT_MIN = Number(saved.LOBBY_TIMEOUT_MIN);
       if (Array.isArray(saved.LESSON_SCHEDULE) && saved.LESSON_SCHEDULE.length) CONFIG.LESSON_SCHEDULE = saved.LESSON_SCHEDULE;
@@ -900,7 +906,18 @@
     clearBtn.id = 'clear';
     clearBtn.textContent = 'Очистити';
 
-    buttons.append(tgBtn, aiBtn, summaryBtn, quickToggleBtn, simTestBtn, clearBtn);
+    const whisperBtn = document.createElement('button');
+    whisperBtn.id = 'mm-whisper-btn';
+    whisperBtn.textContent = '🎙 Слухати';
+    whisperBtn.title = 'ПК-слухач звуку вкладки через Groq Whisper (працює у Meet і Zoom навіть без субтитрів)';
+    whisperBtn.style.display = CONFIG.PC_MODE ? '' : 'none';
+    whisperBtn.addEventListener('click', () => {
+      if (STATE.whisperActive) stopWhisperTabListener();
+      else void startWhisperTabListener();
+    });
+    STATE.whisperBtn = whisperBtn;
+
+    buttons.append(tgBtn, aiBtn, summaryBtn, quickToggleBtn, simTestBtn, whisperBtn, clearBtn);
 
     const small = document.createElement('div');
     small.className = 'small';
@@ -981,6 +998,15 @@
     const autoLeaveTxt = document.createElement('span');
     autoLeaveTxt.textContent = 'Автовихід у кінці уроку';
     autoLeaveRow.append(fAutoLeave, autoLeaveTxt);
+
+    const pcModeRow = document.createElement('label');
+    pcModeRow.className = 'settings-row';
+    const fPcMode = document.createElement('input');
+    fPcMode.type = 'checkbox';
+    fPcMode.checked = Boolean(CONFIG.PC_MODE);
+    const pcModeTxt = document.createElement('span');
+    pcModeTxt.textContent = '💻 ПК-мод (кнопка «Слухати» — Whisper для Meet і Zoom)';
+    pcModeRow.append(fPcMode, pcModeTxt);
 
     const settingsActions = document.createElement('div');
     settingsActions.className = 'settings-actions';
@@ -1101,7 +1127,7 @@
     settingsCard.append(
       settingsTitle, fAppName.wrap, fCloudUrl.wrap, fPairCode.wrap, pairBtn, revokeBtn,
       fName.wrap, fTriggers.wrap, autoTrigBtn,
-      fSilence.wrap, fLobby.wrap, autoLeaveRow,
+      fSilence.wrap, fLobby.wrap, autoLeaveRow, pcModeRow,
       hkDetails, (() => {
         const thDetails = document.createElement('details');
         thDetails.style.cssText = 'border:1px solid rgba(255,255,255,0.14);border-radius:10px;padding:8px 10px;background:rgba(255,255,255,0.03);';
@@ -1642,6 +1668,7 @@
       fSilence.input.value = String(CONFIG.SILENCE_ALERT_MIN ?? 4);
       fLobby.input.value = String(CONFIG.LOBBY_TIMEOUT_MIN ?? 12);
       fAutoLeave.checked = Boolean(CONFIG.AUTO_LEAVE_AT_END);
+      fPcMode.checked = Boolean(CONFIG.PC_MODE);
       settingsModal.classList.add('open');
     });
     pairBtn.addEventListener('click', async () => {
@@ -1739,7 +1766,8 @@
         NAME_TRIGGERS: triggers,
         SILENCE_ALERT_MIN: Math.max(0, Number(fSilence.input.value) || 0),
         LOBBY_TIMEOUT_MIN: Math.max(1, Number(fLobby.input.value) || 12),
-        AUTO_LEAVE_AT_END: Boolean(fAutoLeave.checked)
+        AUTO_LEAVE_AT_END: Boolean(fAutoLeave.checked),
+        PC_MODE: Boolean(fPcMode.checked)
       };
       Object.assign(CONFIG, data);
       if (STATE.titleEl) STATE.titleEl.textContent = CONFIG.APP_NAME;
@@ -1747,6 +1775,9 @@
       if (STATE.schedTitleEl) STATE.schedTitleEl.textContent = `📅 Посилання і розклад (${CONFIG.APP_NAME})`;
       saveSettingsObject(data);
       settingsModal.classList.remove('open');
+      CONFIG.PC_MODE = Boolean(fPcMode.checked);
+      if (STATE.whisperBtn) STATE.whisperBtn.style.display = CONFIG.PC_MODE ? '' : 'none';
+      if (!CONFIG.PC_MODE && STATE.whisperActive) stopWhisperTabListener();
       setStatus('Налаштування збережено', 'active');
     });
 
@@ -2398,7 +2429,21 @@
 
     const askMatch = /^\/?(?:ask|реши|виріши|розвяжи|розв'яжи|екран)(?:\s+([\s\S]+))?$/i.exec(text);
     if (askMatch) {
-      if (!isInActiveCall()) {
+      if (IS_ZOOM && !isInActiveCall()) {
+      const zBrowserLink = [...document.querySelectorAll('a, button')].find(el => {
+        const t = normalizeText(el.innerText || el.textContent || '').toLocaleLowerCase('uk-UA');
+        return /(join from your browser|войти с браузера|приєднатися з браузера|приєднуйтеся з браузера)/i.test(t);
+      });
+      if (zBrowserLink && !STATE.zoomBrowserJoinClicked) {
+        STATE.zoomBrowserJoinClicked = true;
+        zBrowserLink.click();
+        setStatus('Zoom: відкриваю веб-версію…', 'waiting');
+      }
+      pollTelegramCommands();
+      return;
+    }
+
+    if (!isInActiveCall()) {
         await sendTelegram('⚠️ Команда /ask працює лише під час активного уроку в Meet.');
         return;
       }
@@ -3239,7 +3284,31 @@
     return false;
   }
 
+  function findZoomCaptionsRoot() {
+    const selectors = [
+      '.live-transcription-subtitle__box',
+      '.closed-caption-display',
+      '.transcript-list',
+      '[class*="live-transcription-subtitle"]',
+      '[class*="closed-caption"]',
+      '[class*="caption-window"]',
+      '[aria-label*="live transcript" i]',
+      '[aria-label*="caption" i]',
+      '[aria-label*="субтитр" i]'
+    ];
+    for (const sel of selectors) {
+      const el = [...document.querySelectorAll(sel)].find(node => {
+        if (isHelperOrControlElement(node)) return false;
+        const r = node.getBoundingClientRect();
+        return r.width >= 80 && r.height >= 16;
+      });
+      if (el) return el;
+    }
+    return null;
+  }
+
   function findCaptionsRoot() {
+    if (IS_ZOOM) return findZoomCaptionsRoot();
     const hasLeaveInside = el => !!el.querySelector('button[aria-label*="залишити" i], button[aria-label*="leave" i], button[aria-label*="завершити" i]');
     const isSidePanel = el => {
       const txt = normalizeText(el.innerText || '').toLocaleLowerCase('uk-UA');
@@ -3318,6 +3387,11 @@
   }
 
   function findMeetChatInput() {
+    if (IS_ZOOM) {
+      const zVis = el => !!(el && !el.disabled && (el.offsetWidth || el.offsetHeight || el.getClientRects().length));
+      const zDirect = [...document.querySelectorAll('textarea.chat-box__chat-textarea, [class*="chat-rtf-box"] [contenteditable="true"], div.ProseMirror[contenteditable="true"], [class*="chat-box"] textarea')].find(zVis);
+      if (zDirect) return zDirect;
+    }
     const isVis = el => !!(el && !el.disabled && (el.offsetWidth || el.offsetHeight || el.getClientRects().length));
     const direct = document.querySelector('textarea[name="chatTextInput"], textarea[data-tooltip*="чат" i], textarea[data-tooltip*="chat" i]');
     if (isVis(direct)) return direct;
@@ -3345,7 +3419,7 @@
     let input = findMeetChatInput();
     if (input) return input;
 
-    const chatBtn = findButtonByLabel(/chat with everyone|чат з усіма|чат со всеми|відкрити чат|open chat|чат/i);
+    const chatBtn = (IS_ZOOM ? document.querySelector('.footer-chat-button, button[aria-label*="open the chat" i], button[aria-label*="chat panel" i]') : null) || findButtonByLabel(/chat with everyone|чат з усіма|чат со всеми|відкрити чат|open chat|чат/i);
     if (!chatBtn) return null;
 
     chatBtn.click();
@@ -4286,7 +4360,7 @@
       }
 
       const report = [
-        `🧪 Повна автоперевірка ${CONFIG.APP_NAME || 'MeetMate'} (v1.9.4 — 45 пунктів)`,
+        `🧪 Повна автоперевірка ${CONFIG.APP_NAME || 'MeetMate'} (v2.1.0 — 45 пунктів)`,
         `Підсумок: ✅ ${pass} | ❌ ${fail} | ⚠️ ${warn}`,
         '',
         ...out
@@ -5010,10 +5084,19 @@
   }
 
   function findLeaveButton() {
+    if (IS_ZOOM) {
+      const zLeave = document.querySelector('.leave-meeting-options__btn, button.footer__leave-btn, button[aria-label*="leave" i], button[aria-label*="вийти" i], button[aria-label*="выйти" i], button[aria-label*="покинуть" i]');
+      if (zLeave && !zLeave.closest('#meet-ua-helper-host')) return zLeave;
+    }
     return findButtonByLabel(/leave call|залишити дзвінок|залишити зустріч|залишити виклик|вийти з дзвінка|вийти з зустрічі|завершити виклик|завершити дзвінок|покинуть встречу|покинуть видеовстречу|покинуть звонок|выйти из встречи|выйти из звонка|завершить видеовстречу|завершить звонок|завершить вызов|отключиться/i);
   }
 
   function isInActiveCall() {
+    if (IS_ZOOM) {
+      if (document.querySelector('.footer__btns-container, .meeting-client, .video-avatar__avatar, #wc-footer')) return true;
+      if (findLeaveButton()) return true;
+      return false;
+    }
     if (findLeaveButton()) return true;
     if (STATE.captionsRoot && document.body.contains(STATE.captionsRoot)) return true;
     if (document.querySelector('[data-participant-id]')) return true;
@@ -5022,6 +5105,14 @@
   }
 
   function findCaptionsButton() {
+    if (IS_ZOOM) {
+      const zCc = [...document.querySelectorAll('button,[role="button"]')].find(b => {
+        if (b.disabled || b.closest('#meet-ua-helper-host')) return false;
+        const lbl = normalizeText(`${b.getAttribute('aria-label') || ''} ${b.getAttribute('title') || ''} ${b.innerText || ''}`).toLocaleLowerCase('uk-UA');
+        return /(show captions|captions|closed caption|live transcript|субтитр|транскрипт)/i.test(lbl) && !/(hide captions|сховати|скрыть|settings|налаштування|настройки)/i.test(lbl);
+      });
+      if (zCc) return zCc;
+    }
     const buttons = [...document.querySelectorAll('button,[role="button"]')];
     return buttons.find(button => {
       if (button.disabled) return false;
@@ -5920,6 +6011,10 @@
   }
 
   function findMicControlButton() {
+    if (IS_ZOOM) {
+      const zMic = document.querySelector('.join-audio-container__btn button, button.join-audio-container__btn, button[aria-label*="mute my microphone" i], button[aria-label*="unmute my microphone" i]');
+      if (zMic && !zMic.closest('#meet-ua-helper-host')) return zMic;
+    }
     return findControlButton(
       /(turn on microphone|turn off microphone|увімкнути мікрофон|вимкнути мікрофон|включить микрофон|выключить микрофон|отключить микрофон|mute microphone|unmute microphone)/i,
       /(налаштування|параметри|settings|options|menu|меню|додатков|more)/i
@@ -5927,6 +6022,10 @@
   }
 
   function findCameraControlButton() {
+    if (IS_ZOOM) {
+      const zCam = document.querySelector('.send-video-container__btn button, button.send-video-container__btn, button[aria-label*="start my video" i], button[aria-label*="stop my video" i]');
+      if (zCam && !zCam.closest('#meet-ua-helper-host')) return zCam;
+    }
     return findControlButton(
       /(turn on camera|turn off camera|увімкнути камеру|вимкнути камеру|включить камеру|выключить камеру|отключить камеру|turn on video|turn off video)/i,
       /(налаштування|параметри|settings|options|menu|меню|ефект|effect|фон|background|more)/i
@@ -6094,7 +6193,127 @@
       attachCaptionObserver(root);
       readCaptionSnapshot(root);
     } else if (!STATE.captionsRoot && !STATE.captionsEnableBusy) {
-      setStatus('Субтитри не знайдено — увімкни їх у Meet', 'waiting');
+      setStatus(IS_ZOOM ? 'Zoom: субтитри не знайдено (перевір CC або дозвіл організатора)' : 'Субтитри не знайдено — увімкни їх у Meet', 'waiting');
+    }
+  }
+
+  function updateWhisperBtnUi() {
+    const btn = STATE.whisperBtn || document.getElementById('mm-whisper-btn');
+    if (!btn) return;
+    btn.style.display = CONFIG.PC_MODE ? '' : 'none';
+    btn.textContent = STATE.whisperActive ? '⏹ Стоп слухати' : '🎙 Слухати';
+    btn.classList.toggle('on', Boolean(STATE.whisperActive));
+  }
+
+  function stopWhisperTabListener(silent = false) {
+    STATE.whisperActive = false;
+    if (STATE.whisperTimer) {
+      window.clearInterval(STATE.whisperTimer);
+      STATE.whisperTimer = null;
+    }
+    try {
+      if (STATE.whisperRecorder && STATE.whisperRecorder.state !== 'inactive') {
+        STATE.whisperRecorder.stop();
+      }
+    } catch (_) {}
+    STATE.whisperRecorder = null;
+    if (STATE.whisperStream) {
+      try { STATE.whisperStream.getTracks().forEach(t => t.stop()); } catch (_) {}
+      STATE.whisperStream = null;
+    }
+    updateWhisperBtnUi();
+    if (!silent) setStatus('Whisper-слухач зупинено', 'waiting');
+  }
+
+  async function sendWhisperChunk(blob) {
+    if (!blob || blob.size < 4000) return;
+    if (!CONFIG.CLOUD_URL || !CONFIG.CLOUD_TOKEN) return;
+    try {
+      const form = new FormData();
+      form.append('file', blob, 'chunk.webm');
+      form.append('language', 'uk');
+      if (CONFIG.PARTICIPANT_NAME) {
+        form.append('prompt', `Онлайн-урок. Учень: ${CONFIG.PARTICIPANT_NAME}.`);
+      }
+      const res = await fetch(`${CONFIG.CLOUD_URL.replace(/\/+$/, '')}/api/transcribe`, {
+        method: 'POST',
+        headers: { 'X-MeetMate-Token': CONFIG.CLOUD_TOKEN },
+        body: form,
+      });
+      if (!res.ok) return;
+      const data = await res.json().catch(() => ({}));
+      const txt = normalizeText(data.text || '');
+      if (!txt || txt.length < 2) return;
+      if (/^(?:дякую за перегляд|субтитри зроблено|підписуйтесь на канал|thank you for watching)/i.test(txt)) return;
+      STATE.lastCaptionAt = NOW();
+      addCaptionLine(txt);
+    } catch (_) {}
+  }
+
+  async function startWhisperTabListener() {
+    if (!CONFIG.CLOUD_URL || !CONFIG.CLOUD_TOKEN) {
+      setStatus('Спочатку прив’яжи Telegram-бот (код у Налаштуваннях)', 'error');
+      return;
+    }
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
+      setStatus('Захоплення звуку вкладки не підтримується на цьому пристрої', 'error');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        video: true,
+        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+      });
+      const audioTracks = stream.getAudioTracks();
+      if (!audioTracks.length) {
+        stream.getTracks().forEach(t => t.stop());
+        setStatus('⚠️ Постав галочку «Поділитися звуком вкладки»!', 'alert');
+        return;
+      }
+      // Video track is only required to satisfy getDisplayMedia; stop it to save CPU/RAM
+      stream.getVideoTracks().forEach(t => t.stop());
+      const audioOnlyStream = new MediaStream(audioTracks);
+      STATE.whisperStream = audioOnlyStream;
+      STATE.whisperActive = true;
+      updateWhisperBtnUi();
+      setStatus('🎙 Whisper слухає звук вкладки (Meet / Zoom)…', 'active');
+
+      audioTracks[0].addEventListener('ended', () => stopWhisperTabListener(), { once: true });
+
+      const mimePref = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus'].find(
+        m => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(m)
+      ) || '';
+
+      const recordSegment = () => {
+        if (!STATE.whisperActive || !STATE.whisperStream) return;
+        let rec;
+        try {
+          rec = mimePref
+            ? new MediaRecorder(STATE.whisperStream, { mimeType: mimePref })
+            : new MediaRecorder(STATE.whisperStream);
+        } catch (_) {
+          stopWhisperTabListener();
+          return;
+        }
+        const chunks = [];
+        STATE.whisperRecorder = rec;
+        rec.ondataavailable = ev => { if (ev.data && ev.data.size > 0) chunks.push(ev.data); };
+        rec.onstop = () => {
+          const blob = new Blob(chunks, { type: mimePref || 'audio/webm' });
+          void sendWhisperChunk(blob);
+        };
+        rec.start();
+        window.setTimeout(() => {
+          try { if (rec.state !== 'inactive') rec.stop(); } catch (_) {}
+        }, 5800);
+      };
+
+      recordSegment();
+      STATE.whisperTimer = window.setInterval(recordSegment, 6200);
+    } catch (err) {
+      STATE.whisperActive = false;
+      updateWhisperBtnUi();
+      setStatus('Whisper скасовано або немає доступу', 'waiting');
     }
   }
 
