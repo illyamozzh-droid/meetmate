@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      1.9.1
+// @version      1.9.3
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @run-at       document-idle
@@ -4079,8 +4079,214 @@
         rec(false, '22. Живий ШІ', 'немає доступу до ШІ', true);
       }
 
+      try {
+        const mkBtn = (label, mutedAttr) => {
+          const b = document.createElement('button');
+          if (label) b.setAttribute('aria-label', label);
+          if (mutedAttr !== undefined) b.setAttribute('data-is-muted', mutedAttr);
+          return b;
+        };
+        const offRe = /(вимкнути|turn off|выключить|отключить)/i;
+        const okCam =
+          isControlButtonOn(mkBtn('Выключить камеру'), offRe) === true &&
+          isControlButtonOn(mkBtn('Включить камеру'), offRe) === false &&
+          isControlButtonOn(mkBtn('Вимкнути камеру'), offRe) === true &&
+          isControlButtonOn(mkBtn('Turn on camera'), offRe) === false &&
+          isControlButtonOn(mkBtn('Camera', 'true'), offRe) === false &&
+          isControlButtonOn(mkBtn('Camera', 'false'), offRe) === true;
+        rec(okCam, '23. Стан камери/мікро (UK/RU/EN)', okCam ? '6/6 OK' : 'збій розпізнавання');
+      } catch (e) {
+        rec(false, '23. Стан камери/мікро (UK/RU/EN)', String(e.message || e));
+      }
+
+      try {
+        const host = document.getElementById('meet-ua-helper-host');
+        const selfBtn = findButtonByLabel(/тихий симулятор|повна автоперевірка/i);
+        rec(!selfBtn, '24. Захист від кліку по своєму пульту', host ? (selfBtn ? 'зачепив пульт!' : 'ізольовано OK') : 'пульт не створено');
+      } catch (e) {
+        rec(false, '24. Захист від кліку по своєму пульту', String(e.message || e));
+      }
+
+      try {
+        const leaveBtn = findLeaveButton();
+        rec(Boolean(leaveBtn), '25. Кнопка виходу з уроку', `${leaveBtn ? 'знайдено' : 'поза дзвінком'} | AUTO_JOIN=${CONFIG.AUTO_JOIN ? 'ВКЛ' : 'ВИМК'}`, !inCall);
+      } catch (e) {
+        rec(false, '25. Кнопка виходу з уроку', String(e.message || e));
+      }
+
+      try {
+        const wk = getIsoWeekKey(new Date());
+        const notes = loadWeeklyNotes();
+        const wkOk = /^\d{4}-W\d{2}$/.test(String(wk)) && notes && typeof notes === 'object';
+        const subjCount = Array.isArray(notes) ? notes.length : Object.keys(notes || {}).length;
+        rec(wkOk, '26. Тижневий архів конспектів', `${wk} | записів/предметів: ${subjCount}`);
+      } catch (e) {
+        rec(false, '26. Тижневий архів конспектів', String(e.message || e));
+      }
+
+      try {
+        const sampleIcs = [
+          'BEGIN:VCALENDAR',
+          'BEGIN:VEVENT',
+          'SUMMARY:Алгебра тест',
+          'DTSTART:20261221T090000',
+          'DTEND:20261221T094500',
+          'DESCRIPTION:https://meet.google.com/abc-defg-hij',
+          'END:VEVENT',
+          'END:VCALENDAR'
+        ].join('\r\n');
+        const parsed = parseIcsMeetEvents(sampleIcs);
+        rec(Array.isArray(parsed) && parsed.length === 1 && /abc-defg-hij/.test(parsed[0].url || ''), '27. Парсер Google Calendar (.ics)', `знайдено=${Array.isArray(parsed) ? parsed.length : 0}`);
+      } catch (e) {
+        rec(false, '27. Парсер Google Calendar (.ics)', String(e.message || e));
+      }
+
+      try {
+        const cloudUrlOk = typeof CONFIG.CLOUD_URL === 'string' && CONFIG.CLOUD_URL.startsWith('https://');
+        const hasToken = Boolean(CONFIG.CLOUD_TOKEN);
+        rec(cloudUrlOk && hasToken, '28. Хмарна синхронізація розкладу', hasToken ? 'токен є, sync готовий' : 'токен не прив’язано', !hasToken);
+      } catch (e) {
+        rec(false, '28. Хмарна синхронізація розкладу', String(e.message || e));
+      }
+
+      try {
+        const hkEntries = Object.entries(CONFIG.HOTKEYS || {}).filter(([, v]) => Boolean(v));
+        const vals = hkEntries.map(([, v]) => String(v).toLowerCase());
+        const uniq = new Set(vals);
+        const noCyr = vals.every(v => !/[а-яіїєґ]/i.test(v));
+        rec(hkEntries.length >= 4 && uniq.size === vals.length && noCyr, '29. Гарячі клавіші (дублі + розкладка)', `${hkEntries.length} шт | дублів=${vals.length - uniq.size}`);
+      } catch (e) {
+        rec(false, '29. Гарячі клавіші (дублі + розкладка)', String(e.message || e));
+      }
+
+      try {
+        const lsKey = 'mm_selftest_ls';
+        localStorage.setItem(lsKey, 'ok');
+        const lsOk = localStorage.getItem(lsKey) === 'ok';
+        localStorage.removeItem(lsKey);
+        rec(lsOk, '30. LocalStorage браузера', lsOk ? 'читання/запис OK' : 'заблоковано');
+      } catch (e) {
+        rec(false, '30. LocalStorage браузера', String(e.message || e));
+      }
+
+      try {
+        const pollMs = Number(CONFIG.TG_POLL_INTERVAL_MS || 0);
+        const tLen = Array.isArray(STATE.lessonTranscript) ? STATE.lessonTranscript.length : 0;
+        const sLen = Array.isArray(STATE.slideFrames) ? STATE.slideFrames.length : 0;
+        rec(pollMs > 0 && pollMs <= 5000, '31. Черга Telegram + буфер уроку', `poll=${pollMs}мс | субтитрів=${tLen} | слайдів=${sLen}`);
+      } catch (e) {
+        rec(false, '31. Черга Telegram + буфер уроку', String(e.message || e));
+      }
+
+      try {
+        const panelOk = Boolean(STATE.panel && document.body.contains(document.getElementById('meet-ua-helper-host')));
+        rec(panelOk, '32. Основний пульт MeetMate (DOM)', panelOk ? 'вмонтовано, без помилок' : 'пульт не знайдено');
+      } catch (e) {
+        rec(false, '32. Основний пульт MeetMate (DOM)', String(e.message || e));
+      }
+
+      try {
+        const pc = getParticipantCount();
+        rec(pc === null || (Number.isInteger(pc) && pc >= 1 && pc <= 500), '33. Лічильник учасників', pc === null ? 'не видно (поза дзвінком)' : `учасників: ${pc}`, pc === null && !inCall);
+      } catch (e) {
+        rec(false, '33. Лічильник учасників', String(e.message || e));
+      }
+
+      try {
+        const ccBtn = findCaptionsButton();
+        const ccRoot = findCaptionsRoot();
+        rec(Boolean(ccBtn || ccRoot), '34. CC + контейнер субтитрів', `кнопка=${Boolean(ccBtn)} | root=${Boolean(ccRoot)}`, !inCall);
+      } catch (e) {
+        rec(false, '34. CC + контейнер субтитрів', String(e.message || e));
+      }
+
+      try {
+        const lobbyOk = !inCall || !STATE.lobbyEnteredAt;
+        rec(lobbyOk, '35. Захист від хибного таймауту лобі', lobbyOk ? `lobbyEnteredAt=${STATE.lobbyEnteredAt || 0}` : 'таймер активний у дзвінку!');
+      } catch (e) {
+        rec(false, '35. Захист від хибного таймауту лобі', String(e.message || e));
+      }
+
+      try {
+        const curLesson = getCurrentScheduledLesson();
+        rec(true, '36. Поточний урок за розкладом', curLesson ? `${curLesson.subject}` : 'поза розкладом');
+      } catch (e) {
+        rec(false, '36. Поточний урок за розкладом', String(e.message || e));
+      }
+
+      try {
+        const chatBtn = findButtonByLabel(/chat|чат|повідомлення|сообщения|chat with everyone/i);
+        rec(Boolean(chatBtn), '37. Кнопка відкриття чату Meet', chatBtn ? 'знайдено' : 'немає / поза дзвінком', !inCall);
+      } catch (e) {
+        rec(false, '37. Кнопка відкриття чату Meet', String(e.message || e));
+      }
+
+      try {
+        const host = document.getElementById('meet-ua-helper-host');
+        const ignored = !host || isHelperOrControlElement(host);
+        rec(ignored, '38. Ігнор пульта в субтитрах', ignored ? 'OK' : 'пульт може текти в субтитри!');
+      } catch (e) {
+        rec(false, '38. Ігнор пульта в субтитрах', String(e.message || e));
+      }
+
+      try {
+        const tr = latinToCyrillicPhonetic('Ilya');
+        rec(typeof tr === 'string' && tr.length >= 3, '39. Транслітерація (лат→кир)', `Ilya → ${tr}`);
+      } catch (e) {
+        rec(false, '39. Транслітерація (лат→кир)', String(e.message || e));
+      }
+
+      try {
+        const tm = timeToMinutes('09:30');
+        const wm = lessonMatchesDayAndWeek({ day: 1, week: 'ALL' }, 1, 'A') && !lessonMatchesDayAndWeek({ day: 2, week: 'A' }, 1, 'A');
+        rec(tm === 570 && wm, '40. Математика розкладу (час + A/B)', `09:30=${tm} хв, week=${wm}`);
+      } catch (e) {
+        rec(false, '40. Математика розкладу', String(e.message || e));
+      }
+
+      try {
+        const vids = [...document.querySelectorAll('video')];
+        const readyVids = vids.filter(v => v.readyState >= 2 && v.videoWidth > 0).length;
+        rec(true, '41. Відеопотоки / слайди', `video=${vids.length}, готових=${readyVids}`);
+      } catch (e) {
+        rec(false, '41. Відеопотоки / слайди', String(e.message || e));
+      }
+
+      try {
+        const paused = isSchedulePaused();
+        rec(typeof paused === 'boolean', '42. Стан паузи розкладу', paused ? 'на паузі' : 'активний');
+      } catch (e) {
+        rec(false, '42. Стан паузи розкладу', String(e.message || e));
+      }
+
+      try {
+        rec(typeof saveTranscriptBackup === 'function' && typeof clearTranscriptBackup === 'function', '43. Резерв субтитрів (анти-краш)', 'OK');
+      } catch (e) {
+        rec(false, '43. Резерв субтитрів (анти-краш)', String(e.message || e));
+      }
+
+      try {
+        const cdOk = Number(CONFIG.COOLDOWN_SEC) > 0 && Number(CONFIG.COOLDOWN_SEC) <= 60 && Number(CONFIG.DUPLICATE_MEMORY_SEC) > 0;
+        rec(cdOk, '44. Швидкість анти-спаму (cooldown)', `cd=${CONFIG.COOLDOWN_SEC}с | dup=${CONFIG.DUPLICATE_MEMORY_SEC}с`);
+      } catch (e) {
+        rec(false, '44. Швидкість анти-спаму', String(e.message || e));
+      }
+
+      try {
+        const t0 = performance.now();
+        findLeaveButton();
+        findMicControlButton();
+        findCameraControlButton();
+        findCaptionsButton();
+        findMeetChatInput();
+        const scanMs = Math.round((performance.now() - t0) * 10) / 10;
+        rec(scanMs < 40, '45. Швидкість DOM-сканування', `${scanMs} мс (ліміт <40 мс)`, scanMs >= 40);
+      } catch (e) {
+        rec(false, '45. Швидкість DOM-сканування', String(e.message || e));
+      }
+
       const report = [
-        `🧪 Повна автоперевірка ${CONFIG.APP_NAME || 'MeetMate'} (v1.9.0 — 22 пункти)`,
+        `🧪 Повна автоперевірка ${CONFIG.APP_NAME || 'MeetMate'} (v1.9.3 — 45 пунктів)`,
         `Підсумок: ✅ ${pass} | ❌ ${fail} | ⚠️ ${warn}`,
         '',
         ...out
@@ -4089,7 +4295,7 @@
       const tgOk = await sendTelegram(report);
       if (statusEl) {
         statusEl.textContent = tgOk
-          ? `Готово! ✅ ${pass} | ❌ ${fail} | ⚠️ ${warn} — повний звіт (22 п.) надіслано в Telegram.`
+          ? `Готово! ✅ ${pass} | ❌ ${fail} | ⚠️ ${warn} — повний звіт (45 п.) надіслано в Telegram.`
           : `Готово (✅ ${pass} | ❌ ${fail} | ⚠️ ${warn}), але Telegram не відповів.`;
       }
       setStatus(`Автотест: ${pass} OK / ${fail} FAIL`, fail ? 'alert' : 'active');
