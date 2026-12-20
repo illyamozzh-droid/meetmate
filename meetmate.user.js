@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      1.8.7
+// @version      1.8.8
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @run-at       document-idle
@@ -115,7 +115,7 @@
     GOODBYE_WINDOW_SEC: 90,
     SCHEDULE_END_GRACE_MIN: 5,
 
-    TG_POLL_INTERVAL_MS: 3000,
+    TG_POLL_INTERVAL_MS: 1800,
     AUTO_LEAVE_AT_END: true,
     LEAVE_AFTER_END_MINUTES: 2,
 
@@ -2090,6 +2090,7 @@
       const prompt = [
         `Учень дав доручення під час уроку в Google Meet: "${instruction}"`,
         `Мова повідомлення для чату Meet: ${chatLangName}.`,
+        'Передай в chatDraft ТОЧНО той сенс, який попросив учень (НІЧОГО не вигадуй від себе!). Якщо просили написати про проблеми з мікро — так і напиши.',
         'Поверни ТІЛЬКИ валідний JSON без Markdown у такому форматі:',
         '{"raiseHand": true/false, "openChat": true/false, "chatDraft": "коротке ввічливе повідомлення для вчителя або порожній рядок", "note": "що саме ти зробив/підготував (1 коротке речення)"}'
       ].join('\n');
