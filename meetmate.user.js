@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      2.1.1
+// @version      2.2.0
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -4363,7 +4363,7 @@
       }
 
       const report = [
-        `🧪 Повна автоперевірка ${CONFIG.APP_NAME || 'MeetMate'} (v2.1.1 — 45 пунктів)`,
+        `🧪 Повна автоперевірка ${CONFIG.APP_NAME || 'MeetMate'} (v2.2.0 — 45 пунктів)`,
         `Підсумок: ✅ ${pass} | ❌ ${fail} | ⚠️ ${warn}`,
         '',
         ...out
@@ -6200,16 +6200,44 @@
     }
   }
 
-  function updateWhisperBtnUi() {
+  function buildWhisperPromptHint() {
+    const parts = ['Онлайн-урок (Google Meet / Zoom).'];
+    if (CONFIG.PARTICIPANT_NAME) parts.push(`Учень: ${CONFIG.PARTICIPANT_NAME}.`);
+    const trigs = Array.isArray(CONFIG.NAME_TRIGGERS) ? CONFIG.NAME_TRIGGERS.filter(Boolean).slice(0, 6) : [];
+    if (trigs.length) parts.push(`Ім’я/прізвище: ${trigs.join(', ')}.`);
+    parts.push('Терміни: контрольна, самостійна, перекличка, тест, домашнє завдання.');
+    return parts.join(' ').slice(0, 380);
+  }
+
+  function isWhisperHallucination(text) {
+    const t = normalizeText(text || '').toLocaleLowerCase('uk-UA');
+    if (!t || t.length < 2) return true;
+    if (/^[.\s,!?…-]+$/.test(t)) return true;
+    return /^(?:дякую за перегляд|субтитри зроблено|редактор субтитрів|підписуйтесь на канал|продолжение следует|спасибо за просмотр|подпишитесь на канал|редактор субтитров|субтитры создавал|thank you for watching|thanks for watching|subscribe to)/i.test(t);
+  }
+
+  function updateWhisperBtnUi(phase = '') {
     const btn = STATE.whisperBtn || document.getElementById('mm-whisper-btn');
     if (!btn) return;
     btn.style.display = CONFIG.PC_MODE ? '' : 'none';
-    btn.textContent = STATE.whisperActive ? '⏹ Стоп слухати' : '🎙 Слухати';
-    btn.classList.toggle('on', Boolean(STATE.whisperActive));
+    if (!STATE.whisperActive) {
+      btn.textContent = '🎙 Слухати';
+      btn.classList.remove('on');
+      return;
+    }
+    btn.classList.add('on');
+    if (phase === 'speech') btn.textContent = '🔴 Чути мову…';
+    else if (phase === 'sending') btn.textContent = '⏳ Розпізнаю…';
+    else btn.textContent = '🟢 Слухаю (тиша)';
   }
 
   function stopWhisperTabListener(silent = false) {
     STATE.whisperActive = false;
+    STATE.whisperPhase = '';
+    if (STATE.whisperVadTimer) {
+      window.clearInterval(STATE.whisperVadTimer);
+      STATE.whisperVadTimer = null;
+    }
     if (STATE.whisperTimer) {
       window.clearInterval(STATE.whisperTimer);
       STATE.whisperTimer = null;
@@ -6220,24 +6248,33 @@
       }
     } catch (_) {}
     STATE.whisperRecorder = null;
+    if (STATE.whisperAudioCtx) {
+      try { void STATE.whisperAudioCtx.close(); } catch (_) {}
+      STATE.whisperAudioCtx = null;
+    }
+    STATE.whisperAnalyser = null;
     if (STATE.whisperStream) {
       try { STATE.whisperStream.getTracks().forEach(t => t.stop()); } catch (_) {}
       STATE.whisperStream = null;
     }
-    updateWhisperBtnUi();
-    if (!silent) setStatus('Whisper-слухач зупинено', 'waiting');
+    updateWhisperBtnUi('');
+    if (!silent) {
+      const sent = STATE.whisperSentCount || 0;
+      const skip = STATE.whisperSkippedSilence || 0;
+      setStatus(`Whisper зупинено (фрази: ${sent}, тиші пропущено: ${skip})`, 'waiting');
+    }
   }
 
-  async function sendWhisperChunk(blob) {
-    if (!blob || blob.size < 4000) return;
+  async function sendWhisperChunk(blob, durationMs = 0) {
+    if (!blob || blob.size < 3500 || durationMs < 400) return;
     if (!CONFIG.CLOUD_URL || !CONFIG.CLOUD_TOKEN) return;
+    STATE.whisperSentCount = (STATE.whisperSentCount || 0) + 1;
+    updateWhisperBtnUi('sending');
     try {
       const form = new FormData();
       form.append('file', blob, 'chunk.webm');
       form.append('language', 'uk');
-      if (CONFIG.PARTICIPANT_NAME) {
-        form.append('prompt', `Онлайн-урок. Учень: ${CONFIG.PARTICIPANT_NAME}.`);
-      }
+      form.append('prompt', buildWhisperPromptHint());
       const res = await fetch(`${CONFIG.CLOUD_URL.replace(/\/+$/, '')}/api/transcribe`, {
         method: 'POST',
         headers: { 'X-MeetMate-Token': CONFIG.CLOUD_TOKEN },
@@ -6246,11 +6283,13 @@
       if (!res.ok) return;
       const data = await res.json().catch(() => ({}));
       const txt = normalizeText(data.text || '');
-      if (!txt || txt.length < 2) return;
-      if (/^(?:дякую за перегляд|субтитри зроблено|підписуйтесь на канал|thank you for watching)/i.test(txt)) return;
+      if (isWhisperHallucination(txt)) return;
       STATE.lastCaptionAt = NOW();
       addCaptionLine(txt);
-    } catch (_) {}
+    } catch (_) {
+    } finally {
+      if (STATE.whisperActive) updateWhisperBtnUi('idle');
+    }
   }
 
   async function startWhisperTabListener() {
@@ -6273,13 +6312,14 @@
         setStatus('⚠️ Постав галочку «Поділитися звуком вкладки»!', 'alert');
         return;
       }
-      // Video track is only required to satisfy getDisplayMedia; stop it to save CPU/RAM
       stream.getVideoTracks().forEach(t => t.stop());
       const audioOnlyStream = new MediaStream(audioTracks);
       STATE.whisperStream = audioOnlyStream;
       STATE.whisperActive = true;
-      updateWhisperBtnUi();
-      setStatus('🎙 Whisper слухає звук вкладки (Meet / Zoom)…', 'active');
+      STATE.whisperSentCount = 0;
+      STATE.whisperSkippedSilence = 0;
+      updateWhisperBtnUi('idle');
+      setStatus('🎙 Розумний Whisper (VAD): пропускає тишу, не ріже слова…', 'active');
 
       audioTracks[0].addEventListener('ended', () => stopWhisperTabListener(), { once: true });
 
@@ -6287,8 +6327,51 @@
         m => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(m)
       ) || '';
 
-      const recordSegment = () => {
-        if (!STATE.whisperActive || !STATE.whisperStream) return;
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      const audioCtx = new AudioCtx();
+      const source = audioCtx.createMediaStreamSource(audioOnlyStream);
+      const analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 1024;
+      source.connect(analyser);
+      STATE.whisperAudioCtx = audioCtx;
+      STATE.whisperAnalyser = analyser;
+      const pcmBuf = new Float32Array(analyser.fftSize);
+
+      const SPEECH_RMS_THRESHOLD = 0.015;
+      const SILENCE_SPLIT_MS = 650;
+      const MIN_SPEECH_MS = 450;
+      const MAX_SEGMENT_MS = 12000;
+
+      let recording = false;
+      let segStartAt = 0;
+      let lastVoiceAt = 0;
+      let sawVoice = false;
+      let chunks = [];
+
+      const finishSegment = (shouldSend) => {
+        const rec = STATE.whisperRecorder;
+        if (!rec || rec.state === 'inactive') {
+          recording = false;
+          return;
+        }
+        const dur = NOW() - segStartAt;
+        rec.onstop = () => {
+          const blob = new Blob(chunks, { type: mimePref || 'audio/webm' });
+          chunks = [];
+          if (shouldSend && sawVoice && dur >= MIN_SPEECH_MS) {
+            void sendWhisperChunk(blob, dur);
+          } else {
+            STATE.whisperSkippedSilence = (STATE.whisperSkippedSilence || 0) + 1;
+            if (STATE.whisperActive) updateWhisperBtnUi('idle');
+          }
+        };
+        recording = false;
+        sawVoice = false;
+        try { rec.stop(); } catch (_) {}
+      };
+
+      const startSegment = () => {
+        if (!STATE.whisperActive || !STATE.whisperStream || recording) return;
         let rec;
         try {
           rec = mimePref
@@ -6298,24 +6381,42 @@
           stopWhisperTabListener();
           return;
         }
-        const chunks = [];
+        chunks = [];
         STATE.whisperRecorder = rec;
         rec.ondataavailable = ev => { if (ev.data && ev.data.size > 0) chunks.push(ev.data); };
-        rec.onstop = () => {
-          const blob = new Blob(chunks, { type: mimePref || 'audio/webm' });
-          void sendWhisperChunk(blob);
-        };
-        rec.start();
-        window.setTimeout(() => {
-          try { if (rec.state !== 'inactive') rec.stop(); } catch (_) {}
-        }, 5800);
+        segStartAt = NOW();
+        lastVoiceAt = segStartAt;
+        sawVoice = true;
+        recording = true;
+        updateWhisperBtnUi('speech');
+        rec.start(250);
       };
 
-      recordSegment();
-      STATE.whisperTimer = window.setInterval(recordSegment, 6200);
-    } catch (err) {
+      STATE.whisperVadTimer = window.setInterval(() => {
+        if (!STATE.whisperActive || !STATE.whisperAnalyser) return;
+        STATE.whisperAnalyser.getFloatTimeDomainData(pcmBuf);
+        let sumSq = 0;
+        for (let i = 0; i < pcmBuf.length; i++) sumSq += pcmBuf[i] * pcmBuf[i];
+        const rms = Math.sqrt(sumSq / pcmBuf.length);
+        const now = NOW();
+
+        if (rms >= SPEECH_RMS_THRESHOLD) {
+          lastVoiceAt = now;
+          if (!recording) {
+            startSegment();
+          } else if (now - segStartAt >= MAX_SEGMENT_MS) {
+            finishSegment(true);
+            startSegment();
+          }
+        } else if (recording) {
+          if (now - lastVoiceAt >= SILENCE_SPLIT_MS) {
+            finishSegment(now - segStartAt >= MIN_SPEECH_MS);
+          }
+        }
+      }, 100);
+    } catch (_) {
       STATE.whisperActive = false;
-      updateWhisperBtnUi();
+      updateWhisperBtnUi('');
       setStatus('Whisper скасовано або немає доступу', 'waiting');
     }
   }
