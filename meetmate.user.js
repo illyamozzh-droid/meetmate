@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      2.3.2
+// @version      2.4.0
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -1211,7 +1211,53 @@
         });
         bgRow.append(bgLbl, bgReset);
 
-        thBody.append(sScale, sOp, sBr, cornerRow, bgRow);
+        const stSep = document.createElement('div');
+        stSep.textContent = '📌 Міні-стікер (.png / .jpg — крізь нього проходять кліки)';
+        stSep.style.cssText = 'margin-top:6px;padding-top:8px;border-top:1px solid rgba(255,255,255,0.12);font-size:11.5px;font-weight:700;color:#93c5fd;';
+
+        const stRow = document.createElement('div');
+        stRow.style.cssText = 'display:flex;gap:6px;align-items:center;';
+        const stLbl = document.createElement('label');
+        stLbl.textContent = '📎 Додати PNG/JPG';
+        stLbl.style.cssText = 'flex:1;text-align:center;border:1px solid rgba(56,189,248,0.35);background:rgba(56,189,248,0.12);padding:6px;border-radius:8px;cursor:pointer;font-weight:700;';
+        const stInp = document.createElement('input');
+        stInp.type = 'file'; stInp.accept = 'image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp'; stInp.style.display = 'none';
+        stInp.addEventListener('change', ev => {
+          const file = ev.target.files && ev.target.files[0];
+          if (!file) return;
+          const isPngLike = /png|webp/i.test(file.type || file.name || '');
+          const reader = new FileReader();
+          reader.onload = () => {
+            const img = new Image();
+            img.onload = () => {
+              const maxSide = 480;
+              const ratio = Math.min(1, maxSide / Math.max(img.width, img.height));
+              const c = document.createElement('canvas');
+              c.width = Math.max(1, Math.round(img.width * ratio));
+              c.height = Math.max(1, Math.round(img.height * ratio));
+              c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+              const dataUrl = isPngLike ? c.toDataURL('image/png') : c.toDataURL('image/jpeg', 0.82);
+              saveUiTheme({ stickerImg: dataUrl });
+            };
+            img.src = String(reader.result || '');
+          };
+          reader.readAsDataURL(file);
+        });
+        stLbl.appendChild(stInp);
+
+        const stClear = document.createElement('button');
+        stClear.type = 'button';
+        stClear.className = 'quick-btn';
+        stClear.textContent = '✕ Прибрати';
+        stClear.addEventListener('click', () => saveUiTheme({ stickerImg: '' }));
+        stRow.append(stLbl, stClear);
+
+        const sStSize = makeSlider('Розмір стікера', 40, 420, cur.stickerSize, 'px', v => saveUiTheme({ stickerSize: v }));
+        const sStOp = makeSlider('Прозорість стікера', 10, 100, cur.stickerOpacity, '%', v => saveUiTheme({ stickerOpacity: v }));
+        const sStX = makeSlider('Позиція X (ліво↔право)', 0, 100, cur.stickerX, '%', v => saveUiTheme({ stickerX: v }));
+        const sStY = makeSlider('Позиція Y (верх↔низ)', 0, 100, cur.stickerY, '%', v => saveUiTheme({ stickerY: v }));
+
+        thBody.append(sScale, sOp, sBr, cornerRow, bgRow, stSep, stRow, sStSize, sStOp, sStX, sStY);
         thDetails.append(thSummary, thBody);
         return thDetails;
       })(), advKeysDetails, expRow, openSchedBtn, settingsActions
@@ -4395,7 +4441,7 @@
       }
 
       const report = [
-        `🧪 Повна автоперевірка ${CONFIG.APP_NAME || 'MeetMate'} (v2.3.2 — 45 пунктів)`,
+        `🧪 Повна автоперевірка ${CONFIG.APP_NAME || 'MeetMate'} (v2.4.0 — 45 пунктів)`,
         `Підсумок: ✅ ${pass} | ❌ ${fail} | ⚠️ ${warn}`,
         '',
         ...out
@@ -4515,7 +4561,12 @@
     corner: 'br',
     bgImage: '',
     panelPos: null,
-    hudPos: null
+    hudPos: null,
+    stickerImg: '',
+    stickerSize: 120,
+    stickerOpacity: 85,
+    stickerX: 2,
+    stickerY: 2
   };
   function loadUiTheme() {
     try {
@@ -4648,7 +4699,47 @@
     return results.sort((a, b) => (a.day - b.day) || a.start.localeCompare(b.start));
   }
 
+  function applyCornerSticker(t) {
+    const existing = document.getElementById('meetmate-corner-sticker');
+    if (!t || !t.stickerImg) {
+      if (existing) existing.remove();
+      return;
+    }
+    let img = existing;
+    if (!img) {
+      img = document.createElement('img');
+      img.id = 'meetmate-corner-sticker';
+      img.alt = '';
+      img.setAttribute('aria-hidden', 'true');
+      document.body.appendChild(img);
+    }
+    if (img.src !== t.stickerImg) img.src = t.stickerImg;
+    const sz = Math.max(40, Math.min(420, Number(t.stickerSize) || 120));
+    const op = Math.max(10, Math.min(100, Number(t.stickerOpacity) || 85)) / 100;
+    const x = Math.max(0, Math.min(100, Number.isFinite(Number(t.stickerX)) ? Number(t.stickerX) : 2));
+    const y = Math.max(0, Math.min(100, Number.isFinite(Number(t.stickerY)) ? Number(t.stickerY) : 2));
+    img.style.cssText = [
+      'position:fixed',
+      `left:${x}%`,
+      `top:${y}%`,
+      `transform:translate(-${x}%,-${y}%)`,
+      `width:${sz}px`,
+      'height:auto',
+      'max-width:60vw',
+      'max-height:60vh',
+      `opacity:${op}`,
+      'z-index:2147483640',
+      'pointer-events:none',
+      'user-select:none',
+      '-webkit-user-select:none',
+      '-webkit-user-drag:none',
+      'border-radius:8px',
+      'object-fit:contain'
+    ].join(';');
+  }
+
   function applyUiTheme(theme = loadUiTheme()) {
+    try { applyCornerSticker(theme); } catch (_) {}
     const scale = Math.max(65, Math.min(135, Number(theme.scale) || 100)) / 100;
     const op = Math.max(25, Math.min(100, Number(theme.opacity) || 90)) / 100;
     const br = Math.max(40, Math.min(130, Number(theme.brightness) || 100)) / 100;
