@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      2.2.2
+// @version      2.3.2
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -1677,7 +1677,7 @@
     pairBtn.addEventListener('click', async () => {
       const base = fCloudUrl.input.value.trim().replace(/\/+$/, '');
       const code6 = fPairCode.input.value.replace(/\D/g, '');
-      if (!/^https:\/\//i.test(cloudUrl)) {
+      if (!/^https:\/\//i.test(base)) {
         setStatus('Вкажи https:// адресу Cloud Worker', 'error');
         return;
       }
@@ -1974,7 +1974,7 @@
   }
 
   function hasAnyAiAccess() {
-    return isCloudMode() || hasAnyAiAccess();
+    return isCloudMode() || Boolean(CONFIG.GEMINI_API_KEY || CONFIG.OPENROUTER_API_KEY || CONFIG.GROQ_API_KEY);
   }
 
   async function cloudPost(path, body, timeout = 25000) {
@@ -2544,6 +2544,17 @@
     }
 
     // 5. Статус (показує учасників, останні 5 рядків, скрін екрана та що зараз на уроці)
+    if (/^(?:away|afk|відійшов|отошел|отошёл)$/i.test(cleanCmd)) {
+      STATE.awayMode = true;
+      try { ensureMicAndCameraOff(true); } catch (_) {}
+      setStatus('🚨 Режим «Відійшов» — камера/мікро ВИМК, сповіщення в TG активне', 'alert');
+      return;
+    }
+    if (/^(?:back|повернувся|вернулся|на\s+місці|на\s+месте)$/i.test(cleanCmd)) {
+      STATE.awayMode = false;
+      setStatus('🟢 Повернувся — звичайний режим', 'active');
+      return;
+    }
     if (/^(?:статус(?:\s+урок[ау])?|status)[!?.…]*$/i.test(cleanCmd)) {
       const lesson = getCurrentScheduledLesson();
       const count = getParticipantCount();
@@ -4384,7 +4395,7 @@
       }
 
       const report = [
-        `🧪 Повна автоперевірка ${CONFIG.APP_NAME || 'MeetMate'} (v2.2.2 — 45 пунктів)`,
+        `🧪 Повна автоперевірка ${CONFIG.APP_NAME || 'MeetMate'} (v2.3.2 — 45 пунктів)`,
         `Підсумок: ✅ ${pass} | ❌ ${fail} | ⚠️ ${warn}`,
         '',
         ...out
@@ -4894,6 +4905,27 @@
   }
 
   async function handleTrigger(line, matches) {
+    if (STATE.awayMode && matches && matches.names && matches.names.length > 0) {
+      const excuse = 'вибачте, на хвилину відійшов, мікро підглючує, зараз повернусь';
+      const draftId = `aw_${Date.now()}`;
+      STATE.replyDrafts.set(draftId, excuse);
+      void sendTelegram(
+        `🚨🚨🚨 ТЕРМІНОВО! Тебе покликали (режим «Відійшов»)!\nФраза: «${String(line || '').slice(0, 180)}»\nРуку НЕ піднімав — обирай дію:`,
+        {
+          reply_markup: {
+            inline_keyboard: [
+              [
+                { text: '✅ Надіслати відмазку', callback_data: `rc_send:${draftId}` },
+                { text: '❌ Не надсилати', callback_data: `rc_skip:${draftId}` }
+              ],
+              [
+                { text: '✋ Підняти руку', callback_data: 'toggle_hand' }
+              ]
+            ]
+          }
+        }
+      );
+    }
     const timestamp = NOW();
     const eventTimestamp = timestamp;
     const hasName = matches.names.length > 0;
@@ -5917,12 +5949,7 @@
     }) || null;
   }
 
-  function getTodayKey() {
-    const d = new Date();
-    const mm = String(d.getMonth() + 1).padStart(2, '0');
-    const dd = String(d.getDate()).padStart(2, '0');
-    return `${d.getFullYear()}-${mm}-${dd}`;
-  }
+
 
   function isSchedulePaused() {
     try {
