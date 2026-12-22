@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      2.8.0
+// @version      2.9.1
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -958,7 +958,7 @@
     const settingsCard = document.createElement('div');
     settingsCard.className = 'settings-card';
     const settingsTitle = document.createElement('div');
-    settingsTitle.className = 'settings-title';
+    settingsTitle.className = 'settings-title mm-span-full';
     settingsTitle.textContent = `Налаштування ${CONFIG.APP_NAME || 'MeetMate'}`;
 
     function makeField(labelText, type, value, placeholder = '') {
@@ -1012,7 +1012,7 @@
     pcModeRow.append(fPcMode, pcModeTxt);
 
     const settingsActions = document.createElement('div');
-    settingsActions.className = 'settings-actions';
+    settingsActions.className = 'settings-actions mm-span-full';
     const cancelSetBtn = document.createElement('button');
     cancelSetBtn.textContent = 'Скасувати';
     const saveSetBtn = document.createElement('button');
@@ -1129,6 +1129,7 @@
 
     const curInitTheme = loadUiTheme();
     const modeSwitchWrap = document.createElement('div');
+    modeSwitchWrap.className = 'mm-span-full';
     modeSwitchWrap.style.cssText = 'display:flex;gap:4px;padding:3px;border-radius:10px;background:rgba(15,23,42,0.7);border:1px solid rgba(255,255,255,0.12);';
     const modeSimpleBtn = document.createElement('button');
     modeSimpleBtn.type = 'button';
@@ -1282,6 +1283,7 @@
     };
 
     const proPanel = document.createElement('div');
+    proPanel.className = 'mm-span-full mm-pro-panel';
     proPanel.style.cssText = 'display:flex;flex-direction:column;gap:8px;border:1px solid rgba(56,189,248,0.35);border-radius:10px;padding:10px;background:rgba(14,165,233,0.06);';
     const proTitle = document.createElement('div');
     proTitle.textContent = '⚡ Просунуті налаштування (живий тюнінг)';
@@ -1565,7 +1567,7 @@
       secVad, pVad.el, pSil.el, pMax.el,
       secStyle, pBlur.el, pRad.el, pBorder.el, pGlow.el, fontRow, fontFileRow, accPicker.el,
       sndSep, sndRow, pSndVol.el,
-      trSep, trEnableRow, trFxRow, pTrInt.el, pTrDur.el, pTrSize.el, trPicker.el,
+      (() => { const d = document.createElement('details'); d.style.cssText = 'margin-top:4px;border:1px solid rgba(255,255,255,0.12);border-radius:8px;padding:6px 8px;background:rgba(15,23,42,0.35);'; const s = document.createElement('summary'); s.textContent = '✨ Слід за курсором (для ПК)'; s.style.cssText = 'cursor:pointer;font-size:11.5px;font-weight:700;color:#7dd3fc;user-select:none;'; const b = document.createElement('div'); b.style.cssText = 'display:flex;flex-direction:column;gap:7px;margin-top:8px;'; b.append(trEnableRow, trFxRow, pTrInt.el, pTrDur.el, pTrSize.el, trPicker.el); d.append(s, b); return d; })(),
       profSep, profRow,
       proResetBtn
     );
@@ -1578,6 +1580,9 @@
       modeAdvBtn.style.color = adv ? '#e0f2fe' : '#94a3b8';
       proPanel.style.display = adv ? 'flex' : 'none';
       if (typeof advKeysDetails !== 'undefined' && advKeysDetails) advKeysDetails.style.display = adv ? '' : 'none';
+      try {
+        settingsCard.querySelectorAll('.mm-pc-cursor-only').forEach(el => { el.style.display = adv ? '' : 'none'; });
+      } catch (_) {}
     };
     modeSimpleBtn.addEventListener('click', () => {
       applySettingsModeUi('simple');
@@ -1850,11 +1855,7 @@
           STATE._cursorIsMouse = true;
           saveUiTheme({ cursorForceMouse: on });
         });
-        const curDbg = document.createElement('div');
-        curDbg.id = 'mm-cursor-dbg';
-        curDbg.style.cssText = 'font-size:10px;color:#64748b;font-family:monospace;';
-        curDbg.textContent = 'hover: очікування руху миші...';
-        STATE._cursorDbgEl = curDbg;
+
 
         const curStylesRow = document.createElement('div');
         curStylesRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:4px;';
@@ -1967,17 +1968,57 @@
 
         const sCurSize = makeSlider('Розмір курсора', 16, 64, cur.cursorSize || 28, 'px', v => saveUiTheme({ cursorSize: v }));
 
+        const curPcDetails = document.createElement('details');
+        curPcDetails.className = 'mm-pc-cursor-only';
+        curPcDetails.style.cssText = 'margin-top:6px;border:1px solid rgba(255,255,255,0.12);border-radius:8px;padding:6px 8px;background:rgba(15,23,42,0.4);';
+        const curPcSummary = document.createElement('summary');
+        curPcSummary.textContent = '🖱 Кастомний курсор (для ПК)';
+        curPcSummary.style.cssText = 'cursor:pointer;font-size:11.5px;font-weight:700;color:#93c5fd;user-select:none;';
+        const curPcBody = document.createElement('div');
+        curPcBody.style.cssText = 'display:flex;flex-direction:column;gap:7px;margin-top:8px;';
+        curPcBody.append(tgCurEnable.el, tgForceMouse.el, curStylesRow, curFileRow, curUrlRow, tgCurHide.el, sCurSize);
+        curPcDetails.append(curPcSummary, curPcBody);
+
         thBody.append(
           sScale, sOp, sBr, cornerRow, bgRow,
           stSep,
           tgImg.el, stImgRow, sStSize, sStOp, sStX, sStY,
           tgAnim.el, stAnimRow, sAnSize, sAnOp, sAnX, sAnY,
-          curSep, tgCurEnable.el, tgForceMouse.el, curStylesRow, curFileRow, curUrlRow, tgCurHide.el, sCurSize, curDbg
+          curPcDetails
         );
         thDetails.append(thSummary, thBody);
         return thDetails;
-      })(), advKeysDetails, expRow, openSchedBtn, settingsActions
+      })(), advKeysDetails, expRow, openSchedBtn
     );
+    const widePcRow = document.createElement('div');
+    widePcRow.className = 'mm-span-full';
+    widePcRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;border-radius:10px;border:1px solid rgba(56,189,248,0.28);background:rgba(14,165,233,0.08);cursor:pointer;user-select:none;';
+    const widePcLbl = document.createElement('span');
+    widePcLbl.textContent = '💻 Широкий інтерфейс (ПК / планшет — 2 колонки)';
+    widePcLbl.style.cssText = 'font-size:12px;font-weight:700;color:#e0f2fe;flex:1;';
+    const widePcTrack = document.createElement('button');
+    widePcTrack.type = 'button';
+    widePcTrack.setAttribute('role', 'switch');
+    widePcTrack.style.cssText = 'position:relative;width:40px;height:22px;border-radius:999px;border:1px solid rgba(255,255,255,0.25);padding:0;cursor:pointer;transition:background .18s ease,border-color .18s ease;flex-shrink:0;';
+    const widePcThumb = document.createElement('span');
+    widePcThumb.style.cssText = 'position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;transition:transform .18s ease;box-shadow:0 1px 3px rgba(0,0,0,0.45);pointer-events:none;';
+    widePcTrack.appendChild(widePcThumb);
+    let widePcOn = Boolean(loadUiTheme().widePcUi);
+    const syncWidePcUi = (val, emit = false) => {
+      widePcOn = Boolean(val);
+      widePcTrack.setAttribute('aria-checked', String(widePcOn));
+      widePcTrack.style.background = widePcOn ? 'rgba(14,165,233,0.92)' : 'rgba(148,163,184,0.28)';
+      widePcTrack.style.borderColor = widePcOn ? 'rgba(56,189,248,0.98)' : 'rgba(255,255,255,0.22)';
+      widePcThumb.style.transform = widePcOn ? 'translateX(18px)' : 'translateX(0)';
+      if (emit) saveUiTheme({ widePcUi: widePcOn });
+    };
+    syncWidePcUi(widePcOn, false);
+    const flipWidePc = () => syncWidePcUi(!widePcOn, true);
+    widePcTrack.addEventListener('click', ev => { ev.stopPropagation(); flipWidePc(); });
+    widePcRow.addEventListener('click', flipWidePc);
+    widePcRow.append(widePcLbl, widePcTrack);
+
+    settingsCard.append(widePcRow, settingsActions);
     settingsModal.appendChild(settingsCard);
 
     const schedModal = document.createElement('div');
@@ -5323,7 +5364,8 @@
     cooldownSec: 12,
     rollcallCooldownSec: 180,
     customFontName: '',
-    cursorForceMouse: false
+    cursorForceMouse: false,
+    widePcUi: false
   };
   function loadUiTheme() {
     try {
@@ -5800,13 +5842,7 @@
         meta.updateHideNativeStyle(true);
       };
 
-      const dbg = STATE._cursorDbg || (STATE._cursorDbg = { mv: 0, pm: 0, pr: 0, mo: 0, po: 0, ts: 0 });
-      const bumpDbg = key => {
-        dbg[key] = (dbg[key] || 0) + 1;
-        if (STATE._cursorDbgEl) {
-          STATE._cursorDbgEl.textContent = `mv:${dbg.mv} pm:${dbg.pm} pr:${dbg.pr} mo:${dbg.mo} po:${dbg.po} tc:${dbg.ts}`;
-        }
-      };
+      const bumpDbg = () => {};
       const onMouseMoveLike = (x, y, force = false) => {
         if (!STATE._cursorEnabled) return;
         if (!force && !loadUiTheme().cursorForceMouse) {
@@ -6067,6 +6103,33 @@
             ${ff ? `font-family: ${ff} !important;` : ''}
           }
           .quick-btn:hover, .btn:hover { border-color: ${acc} !important; }
+          ${theme.settingsMode === 'advanced' ? '' : '.mm-pc-cursor-only { display: none !important; }'}
+          ${theme.widePcUi ? `
+          .settings-card {
+            width: min(94vw, 920px) !important;
+            max-width: 920px !important;
+            max-height: 88vh !important;
+            display: grid !important;
+            grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+            gap: 10px 14px !important;
+            align-items: start !important;
+          }
+          .settings-card > .mm-span-full {
+            grid-column: 1 / -1 !important;
+          }
+          .settings-card > .mm-pro-panel[style*="display: flex"] {
+            display: grid !important;
+            grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+            gap: 8px 14px !important;
+            align-items: start !important;
+          }
+          @media (max-width: 640px) {
+            .settings-card,
+            .settings-card > .mm-pro-panel[style*="display: flex"] {
+              grid-template-columns: 1fr !important;
+            }
+          }
+          ` : ''}
         `;
       }
     } catch (_) {}
