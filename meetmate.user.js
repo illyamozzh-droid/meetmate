@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      3.5.2
+// @version      3.5.3
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -26,6 +26,14 @@
 (() => {
   'use strict';
   const IS_ZOOM = /(?:^|\.)zoom\.us$/i.test(location.hostname || '');
+  const APP_VERSION = (() => {
+    try {
+      if (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version) {
+        return String(GM_info.script.version);
+      }
+    } catch (_) {}
+    return '3.5.3';
+  })();
 
   const CONFIG = {
     APP_NAME: 'MeetMate',
@@ -1063,7 +1071,7 @@
 
     const small = document.createElement('div');
     small.className = 'small';
-    small.textContent = 'Працює у відкритій вкладці Meet / Zoom';
+    small.textContent = `Meet / Zoom · v${APP_VERSION}`;
 
     panel.append(head, statusEl, buttons, small);
 
@@ -1098,7 +1106,7 @@
     settingsCard.className = 'settings-card';
     const settingsTitle = document.createElement('div');
     settingsTitle.className = 'settings-title mm-span-full';
-    settingsTitle.textContent = `Налаштування ${CONFIG.APP_NAME || 'MeetMate'}`;
+    settingsTitle.textContent = `Налаштування ${CONFIG.APP_NAME || 'MeetMate'} · v${APP_VERSION}`;
 
     function makeField(labelText, type, value, placeholder = '') {
       const wrap = document.createElement('label');
