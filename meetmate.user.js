@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      2.4.4
+// @version      2.6.0
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -1127,8 +1127,304 @@
     hkBody.appendChild(hkReset);
     hkDetails.append(hkSummary, hkBody);
 
+    const curInitTheme = loadUiTheme();
+    const modeSwitchWrap = document.createElement('div');
+    modeSwitchWrap.style.cssText = 'display:flex;gap:4px;padding:3px;border-radius:10px;background:rgba(15,23,42,0.7);border:1px solid rgba(255,255,255,0.12);';
+    const modeSimpleBtn = document.createElement('button');
+    modeSimpleBtn.type = 'button';
+    modeSimpleBtn.textContent = '🟢 Спрощений';
+    modeSimpleBtn.style.cssText = 'flex:1;padding:6px 8px;border-radius:8px;border:none;font-size:12px;font-weight:700;cursor:pointer;transition:all .16s ease;';
+    const modeAdvBtn = document.createElement('button');
+    modeAdvBtn.type = 'button';
+    modeAdvBtn.textContent = '⚡ Просунутий';
+    modeAdvBtn.style.cssText = 'flex:1;padding:6px 8px;border-radius:8px;border:none;font-size:12px;font-weight:700;cursor:pointer;transition:all .16s ease;';
+    modeSwitchWrap.append(modeSimpleBtn, modeAdvBtn);
+
+    const proPanel = document.createElement('div');
+    proPanel.style.cssText = 'display:flex;flex-direction:column;gap:8px;border:1px solid rgba(56,189,248,0.32);border-radius:10px;padding:9px 10px;background:rgba(14,165,233,0.06);';
+    const proTitle = document.createElement('div');
+    proTitle.textContent = '⚡ Просунуті налаштування (гнучке тюнінгування)';
+    proTitle.style.cssText = 'font-size:12px;font-weight:800;color:#7dd3fc;';
+
+    const makeProSlider = (labelTxt, min, max, step, val, unit, onInput) => {
+      const w = document.createElement('div');
+      const lbl = document.createElement('div');
+      lbl.textContent = `${labelTxt}: ${val}${unit}`;
+      lbl.style.cssText = 'font-size:11.5px;color:#e2e8f0;margin-bottom:2px;';
+      const r = document.createElement('input');
+      r.type = 'range'; r.min = String(min); r.max = String(max); r.step = String(step); r.value = String(val);
+      r.style.width = '100%';
+      r.addEventListener('input', () => {
+        lbl.textContent = `${labelTxt}: ${r.value}${unit}`;
+        onInput(Number(r.value));
+      });
+      w.append(lbl, r);
+      return { el: w, setVal: v => { r.value = String(v); lbl.textContent = `${labelTxt}: ${v}${unit}`; } };
+    };
+
+    const pVad = makeProSlider('Чутливість мікрофона VAD', 0.005, 0.045, 0.001, curInitTheme.vadThreshold || 0.015, '', v => saveUiTheme({ vadThreshold: v }));
+    const pSil = makeProSlider('Пауза кінця фрази (Whisper)', 300, 1500, 50, curInitTheme.vadSilenceMs || 650, ' мс', v => saveUiTheme({ vadSilenceMs: v }));
+    const pMax = makeProSlider('Макс. довжина шматка аудіо', 6, 20, 1, curInitTheme.vadMaxChunkSec || 12, ' с', v => saveUiTheme({ vadMaxChunkSec: v }));
+    const pBlur = makeProSlider('Розмиття скла панелей (blur)', 0, 24, 1, Number.isFinite(Number(curInitTheme.blurPx)) ? curInitTheme.blurPx : 12, 'px', v => saveUiTheme({ blurPx: v }));
+    const pRad = makeProSlider('Заокруглення кутів панелей', 6, 26, 1, Number.isFinite(Number(curInitTheme.radiusPx)) ? curInitTheme.radiusPx : 14, 'px', v => saveUiTheme({ radiusPx: v }));
+
+    const accWrap = document.createElement('div');
+    const accLbl = document.createElement('div');
+    accLbl.textContent = 'Колір акценту інтерфейсу';
+    accLbl.style.cssText = 'font-size:11.5px;color:#e2e8f0;margin-bottom:4px;';
+    const accRow = document.createElement('div');
+    accRow.style.cssText = 'display:flex;gap:5px;flex-wrap:wrap;';
+    const accOptions = [
+      ['#38bdf8', 'Ціан'],
+      ['#a855f7', 'Фіолет'],
+      ['#10b981', 'М’ята'],
+      ['#f59e0b', 'Мідь']
+    ];
+    const accBtns = [];
+    const syncAccBtns = active => {
+      accBtns.forEach(([col, b]) => {
+        const on = col.toLowerCase() === String(active || '#38bdf8').toLowerCase();
+        b.style.borderColor = on ? col : 'rgba(255,255,255,0.16)';
+        b.style.boxShadow = on ? `0 0 8px ${col}66` : 'none';
+      });
+    };
+    accOptions.forEach(([col, name]) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'quick-btn';
+      b.style.cssText = `flex:1;min-width:54px;padding:4px 6px;font-size:11px;display:flex;align-items:center;justify-content:center;gap:4px;`;
+      b.innerHTML = `<span style="width:9px;height:9px;border-radius:50%;background:${col};display:inline-block;"></span>${name}`;
+      b.addEventListener('click', () => {
+        syncAccBtns(col);
+        saveUiTheme({ accentColor: col });
+      });
+      accBtns.push([col, b]);
+      accRow.appendChild(b);
+    });
+    syncAccBtns(curInitTheme.accentColor || '#38bdf8');
+    accWrap.append(accLbl, accRow);
+
+    const proResetBtn = document.createElement('button');
+    proResetBtn.type = 'button';
+    proResetBtn.className = 'quick-btn';
+    proResetBtn.textContent = '↺ Скинути просунуті до стандартних';
+    proResetBtn.addEventListener('click', () => {
+      pVad.setVal(0.015);
+      pSil.setVal(650);
+      pMax.setVal(12);
+      pBlur.setVal(12);
+      pRad.setVal(14);
+      syncAccBtns('#38bdf8');
+      if (typeof sndSel !== 'undefined') sndSel.value = 'pixel';
+      if (typeof pSndVol !== 'undefined') pSndVol.setVal(45);
+      if (typeof trEnableChk !== 'undefined') trEnableChk.checked = false;
+      if (typeof syncTrFxBtns !== 'undefined') syncTrFxBtns('dots');
+      if (typeof trColInp !== 'undefined') trColInp.value = '#38bdf8';
+      saveUiTheme({
+        vadThreshold: 0.015,
+        vadSilenceMs: 650,
+        vadMaxChunkSec: 12,
+        blurPx: 12,
+        radiusPx: 14,
+        accentColor: '#38bdf8',
+        alertSoundEnabled: true,
+        alertSoundType: 'pixel',
+        alertSoundVolume: 45,
+        cursorTrailEnabled: false,
+        cursorTrailEffect: 'dots',
+        cursorTrailColor: '#38bdf8'
+      });
+    });
+
+    // --- Alert sound on name trigger ---
+    const sndSep = document.createElement('div');
+    sndSep.textContent = '🔔 Звук сповіщення (коли назвали ім’я)';
+    sndSep.style.cssText = 'font-size:11.5px;font-weight:700;color:#7dd3fc;margin-top:4px;padding-top:6px;border-top:1px solid rgba(255,255,255,0.1);';
+
+    const sndRow = document.createElement('div');
+    sndRow.style.cssText = 'display:flex;gap:6px;align-items:center;';
+    const sndSel = document.createElement('select');
+    sndSel.style.cssText = 'flex:1;font-size:11.5px;padding:5px 7px;border-radius:7px;border:1px solid rgba(255,255,255,0.18);background:rgba(15,23,42,0.85);color:#f8fafc;';
+    [
+      ['pixel', '🎮 Піксельний пінг (Чіп)'],
+      ['chime', '🔔 Дзвіночок (м’який)'],
+      ['soft', '🫧 Тихий клік (навушники)'],
+      ['radar', '📡 Радар (подвійний)'],
+      ['off', '🔇 Без звуку']
+    ].forEach(([val, txt]) => {
+      const opt = document.createElement('option');
+      opt.value = val;
+      opt.textContent = txt;
+      sndSel.appendChild(opt);
+    });
+    sndSel.value = curInitTheme.alertSoundEnabled === false ? 'off' : (curInitTheme.alertSoundType || 'pixel');
+    sndSel.addEventListener('change', () => {
+      const v = sndSel.value;
+      if (v === 'off') {
+        saveUiTheme({ alertSoundEnabled: false, alertSoundType: 'pixel' });
+      } else {
+        saveUiTheme({ alertSoundEnabled: true, alertSoundType: v });
+        try { playAlertSound(v); } catch (_) {}
+      }
+    });
+    const sndTestBtn = document.createElement('button');
+    sndTestBtn.type = 'button';
+    sndTestBtn.className = 'quick-btn';
+    sndTestBtn.textContent = '🔊 Тест';
+    sndTestBtn.addEventListener('click', () => {
+      const v = sndSel.value === 'off' ? 'pixel' : sndSel.value;
+      try { playAlertSound(v); } catch (_) {}
+    });
+    sndRow.append(sndSel, sndTestBtn);
+    const pSndVol = makeProSlider('Гучність сигналу', 5, 100, 5, Number.isFinite(Number(curInitTheme.alertSoundVolume)) ? curInitTheme.alertSoundVolume : 45, '%', v => saveUiTheme({ alertSoundVolume: v }));
+
+    // --- Editable cursor trail ---
+    const trSep = document.createElement('div');
+    trSep.textContent = '✨ Слід за курсором (лише для миші)';
+    trSep.style.cssText = 'font-size:11.5px;font-weight:700;color:#7dd3fc;margin-top:4px;padding-top:6px;border-top:1px solid rgba(255,255,255,0.1);';
+
+    const trEnableRow = document.createElement('label');
+    trEnableRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;color:#e2e8f0;cursor:pointer;';
+    const trEnableTxt = document.createElement('span');
+    trEnableTxt.textContent = 'Увімкнути живий слід за курсором';
+    const trEnableChk = document.createElement('input');
+    trEnableChk.type = 'checkbox';
+    trEnableChk.checked = Boolean(curInitTheme.cursorTrailEnabled);
+    trEnableChk.addEventListener('change', () => saveUiTheme({ cursorTrailEnabled: trEnableChk.checked }));
+    trEnableRow.append(trEnableTxt, trEnableChk);
+
+    const trFxRow = document.createElement('div');
+    trFxRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:4px;';
+    const trFxList = [
+      ['dots', 'Крапки'],
+      ['sparks', 'Іскри'],
+      ['ring', 'Кільця'],
+      ['neon', 'Неон']
+    ];
+    const trFxBtns = [];
+    const syncTrFxBtns = active => {
+      trFxBtns.forEach(([k, b]) => {
+        const on = k === active;
+        b.style.borderColor = on ? 'rgba(56,189,248,0.9)' : 'rgba(255,255,255,0.16)';
+        b.style.background = on ? 'rgba(56,189,248,0.22)' : 'rgba(255,255,255,0.05)';
+      });
+    };
+    trFxList.forEach(([k, lbl]) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'quick-btn';
+      b.style.cssText = 'flex:1;min-width:54px;padding:4px 6px;font-size:11px;';
+      b.textContent = lbl;
+      b.addEventListener('click', () => {
+        syncTrFxBtns(k);
+        trEnableChk.checked = true;
+        saveUiTheme({ cursorTrailEffect: k, cursorTrailEnabled: true });
+      });
+      trFxBtns.push([k, b]);
+      trFxRow.appendChild(b);
+    });
+    syncTrFxBtns(curInitTheme.cursorTrailEffect || 'dots');
+
+    const trColRow = document.createElement('div');
+    trColRow.style.cssText = 'display:flex;align-items:center;gap:6px;font-size:11.5px;color:#e2e8f0;';
+    const trColLbl = document.createElement('span');
+    trColLbl.textContent = 'Колір сліду:';
+    const trColInp = document.createElement('input');
+    trColInp.type = 'color';
+    trColInp.value = /^#[0-9a-f]{6}$/i.test(String(curInitTheme.cursorTrailColor || '')) ? curInitTheme.cursorTrailColor : '#38bdf8';
+    trColInp.style.cssText = 'width:34px;height:24px;border:none;border-radius:6px;background:transparent;cursor:pointer;padding:0;';
+    trColInp.addEventListener('input', () => saveUiTheme({ cursorTrailColor: trColInp.value }));
+    const trSwatches = ['#38bdf8', '#a855f7', '#10b981', '#f59e0b', '#f43f5e', '#ffffff'];
+    trColRow.append(trColLbl, trColInp);
+    trSwatches.forEach(hex => {
+      const sw = document.createElement('button');
+      sw.type = 'button';
+      sw.title = hex;
+      sw.style.cssText = `width:18px;height:18px;border-radius:50%;border:1px solid rgba(255,255,255,0.35);background:${hex};cursor:pointer;padding:0;`;
+      sw.addEventListener('click', () => {
+        trColInp.value = hex;
+        saveUiTheme({ cursorTrailColor: hex });
+      });
+      trColRow.appendChild(sw);
+    });
+
+    // --- Export / Import theme profile ---
+    const profSep = document.createElement('div');
+    profSep.textContent = '📦 Профіль оформлення (JSON)';
+    profSep.style.cssText = 'font-size:11.5px;font-weight:700;color:#7dd3fc;margin-top:4px;padding-top:6px;border-top:1px solid rgba(255,255,255,0.1);';
+
+    const profRow = document.createElement('div');
+    profRow.style.cssText = 'display:flex;gap:6px;';
+    const expThemeBtn = document.createElement('button');
+    expThemeBtn.type = 'button';
+    expThemeBtn.className = 'quick-btn';
+    expThemeBtn.style.flex = '1';
+    expThemeBtn.textContent = '📤 Експорт теми';
+    expThemeBtn.addEventListener('click', async () => {
+      const t = loadUiTheme();
+      const safe = { ...t };
+      delete safe.stickerImg; // skip bulky base64 so string stays compact for Discord/TG
+      const json = JSON.stringify(safe);
+      try {
+        await navigator.clipboard.writeText(json);
+        alert('Тему скопійовано в буфер обміну! Можеш скинути другу.');
+      } catch (_) {
+        window.prompt('Скопіюй JSON теми:', json);
+      }
+    });
+    const impThemeBtn = document.createElement('button');
+    impThemeBtn.type = 'button';
+    impThemeBtn.className = 'quick-btn';
+    impThemeBtn.style.flex = '1';
+    impThemeBtn.textContent = '📥 Імпорт теми';
+    impThemeBtn.addEventListener('click', () => {
+      const raw = window.prompt('Встав JSON теми від друга:');
+      if (!raw || !raw.trim()) return;
+      try {
+        const parsed = JSON.parse(raw.trim());
+        if (!parsed || typeof parsed !== 'object') throw new Error('Невірний формат');
+        const allowed = {};
+        Object.keys(DEFAULT_UI_THEME).forEach(k => {
+          if (k === 'stickerImg') return;
+          if (Object.prototype.hasOwnProperty.call(parsed, k)) allowed[k] = parsed[k];
+        });
+        saveUiTheme(allowed);
+        alert('Тему застосовано! Онови сторінку або відкрий налаштування заново для повної синхронізації.');
+      } catch (err) {
+        alert('Помилка імпорту теми: ' + ((err && err.message) || err));
+      }
+    });
+    profRow.append(expThemeBtn, impThemeBtn);
+
+    proPanel.append(
+      proTitle, pVad.el, pSil.el, pMax.el, pBlur.el, pRad.el, accWrap,
+      sndSep, sndRow, pSndVol.el,
+      trSep, trEnableRow, trFxRow, trColRow,
+      profSep, profRow,
+      proResetBtn
+    );
+
+    const applySettingsModeUi = mode => {
+      const adv = mode === 'advanced';
+      modeSimpleBtn.style.background = !adv ? 'rgba(16,185,129,0.28)' : 'transparent';
+      modeSimpleBtn.style.color = !adv ? '#ecfdf5' : '#94a3b8';
+      modeAdvBtn.style.background = adv ? 'rgba(14,165,233,0.34)' : 'transparent';
+      modeAdvBtn.style.color = adv ? '#e0f2fe' : '#94a3b8';
+      proPanel.style.display = adv ? 'flex' : 'none';
+      if (typeof advKeysDetails !== 'undefined' && advKeysDetails) advKeysDetails.style.display = adv ? '' : 'none';
+    };
+    modeSimpleBtn.addEventListener('click', () => {
+      applySettingsModeUi('simple');
+      saveUiTheme({ settingsMode: 'simple' });
+    });
+    modeAdvBtn.addEventListener('click', () => {
+      applySettingsModeUi('advanced');
+      saveUiTheme({ settingsMode: 'advanced' });
+    });
+    applySettingsModeUi(curInitTheme.settingsMode || 'simple');
+
     settingsCard.append(
-      settingsTitle, fAppName.wrap, fCloudUrl.wrap, fPairCode.wrap, pairBtn, revokeBtn,
+      settingsTitle, fAppName.wrap, modeSwitchWrap, proPanel, fCloudUrl.wrap, fPairCode.wrap, pairBtn, revokeBtn,
       fName.wrap, fTriggers.wrap, autoTrigBtn,
       fSilence.wrap, fLobby.wrap, autoLeaveRow, pcModeRow,
       hkDetails, (() => {
@@ -4828,7 +5124,21 @@
     cursorSize: 28,
     cursorHideNative: true,
     cursorHasCustom: false,
-    cursorUrl: ''
+    cursorUrl: '',
+    settingsMode: 'simple',
+    blurPx: 12,
+    radiusPx: 14,
+    accentColor: '#38bdf8',
+    vadThreshold: 0.015,
+    vadSilenceMs: 650,
+    vadMaxChunkSec: 12,
+    showQuickExport: true,
+    alertSoundEnabled: true,
+    alertSoundType: 'pixel',
+    alertSoundVolume: 45,
+    cursorTrailEnabled: false,
+    cursorTrailEffect: 'dots',
+    cursorTrailColor: '#38bdf8'
   };
   function loadUiTheme() {
     try {
@@ -5338,9 +5648,139 @@
     else updateHideNativeStyle(false);
   }
 
+  function playAlertSound(forceType) {
+    const t = loadUiTheme();
+    if (!forceType && t.alertSoundEnabled === false) return;
+    const type = forceType || t.alertSoundType || 'pixel';
+    if (type === 'off') return;
+    const vol = Math.max(0.03, Math.min(1, (Number.isFinite(Number(t.alertSoundVolume)) ? Number(t.alertSoundVolume) : 45) / 100)) * 0.25;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    const ctx = STATE._alertAudioCtx || (STATE._alertAudioCtx = new AC());
+    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+    const now = ctx.currentTime;
+    const tone = (freq, start, dur, wave = 'sine', gainMult = 1) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = wave;
+      osc.frequency.setValueAtTime(freq, now + start);
+      gain.gain.setValueAtTime(0.0001, now + start);
+      gain.gain.exponentialRampToValueAtTime(Math.max(0.0002, vol * gainMult), now + start + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + start + dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + start);
+      osc.stop(now + start + dur + 0.02);
+    };
+    if (type === 'chime') {
+      tone(659.25, 0, 0.28, 'sine', 1);
+      tone(987.77, 0.08, 0.34, 'triangle', 0.8);
+    } else if (type === 'soft') {
+      tone(440, 0, 0.14, 'sine', 0.7);
+      tone(554.37, 0.07, 0.16, 'sine', 0.5);
+    } else if (type === 'radar') {
+      tone(880, 0, 0.11, 'sine', 0.9);
+      tone(880, 0.16, 0.14, 'sine', 0.9);
+    } else {
+      // pixel retro chirp
+      tone(587.33, 0, 0.08, 'square', 0.45);
+      tone(880, 0.07, 0.12, 'square', 0.45);
+    }
+  }
+
+  function spawnCursorTrail(x, y) {
+    const t = STATE._trailCfg;
+    if (!t || !t.enabled) return;
+    const now = performance.now();
+    if (now - (STATE._lastTrailTs || 0) < 28) return;
+    STATE._lastTrailTs = now;
+
+    const color = /^#[0-9a-f]{6}$/i.test(String(t.color || '')) ? t.color : '#38bdf8';
+    const fx = t.effect || 'dots';
+    const el = document.createElement('div');
+    el.setAttribute('aria-hidden', 'true');
+
+    if (fx === 'ring') {
+      el.style.cssText = `position:fixed;left:${x}px;top:${y}px;width:10px;height:10px;margin:-5px 0 0 -5px;border-radius:50%;border:2px solid ${color};pointer-events:none;z-index:2147483645;`;
+      document.documentElement.appendChild(el);
+      const anim = el.animate([
+        { transform: 'scale(0.6)', opacity: 0.9 },
+        { transform: 'scale(2.8)', opacity: 0 }
+      ], { duration: 420, easing: 'ease-out' });
+      anim.onfinish = () => el.remove();
+    } else if (fx === 'sparks') {
+      const dx = (Math.random() - 0.5) * 34;
+      const dy = (Math.random() - 0.5) * 34;
+      el.style.cssText = `position:fixed;left:${x}px;top:${y}px;width:5px;height:5px;margin:-2.5px 0 0 -2.5px;border-radius:1px;background:${color};box-shadow:0 0 8px ${color};pointer-events:none;z-index:2147483645;`;
+      document.documentElement.appendChild(el);
+      const anim = el.animate([
+        { transform: 'translate(0,0) rotate(0deg) scale(1)', opacity: 1 },
+        { transform: `translate(${dx}px,${dy}px) rotate(135deg) scale(0.2)`, opacity: 0 }
+      ], { duration: 460, easing: 'ease-out' });
+      anim.onfinish = () => el.remove();
+    } else if (fx === 'neon') {
+      el.style.cssText = `position:fixed;left:${x}px;top:${y}px;width:14px;height:14px;margin:-7px 0 0 -7px;border-radius:50%;background:${color};filter:blur(5px);pointer-events:none;z-index:2147483645;`;
+      document.documentElement.appendChild(el);
+      const anim = el.animate([
+        { transform: 'scale(1)', opacity: 0.72 },
+        { transform: 'scale(0.2)', opacity: 0 }
+      ], { duration: 380, easing: 'ease-out' });
+      anim.onfinish = () => el.remove();
+    } else {
+      // dots
+      el.style.cssText = `position:fixed;left:${x}px;top:${y}px;width:7px;height:7px;margin:-3.5px 0 0 -3.5px;border-radius:50%;background:${color};box-shadow:0 0 6px ${color}99;pointer-events:none;z-index:2147483645;`;
+      document.documentElement.appendChild(el);
+      const anim = el.animate([
+        { transform: 'scale(1)', opacity: 0.85 },
+        { transform: 'scale(0.15)', opacity: 0 }
+      ], { duration: 360, easing: 'ease-out' });
+      anim.onfinish = () => el.remove();
+    }
+  }
+
   function applyUiTheme(theme = loadUiTheme()) {
     try { applyCornerSticker(theme); } catch (_) {}
     try { applyCustomCursor(theme); } catch (_) {}
+    STATE._trailCfg = {
+      enabled: Boolean(theme && theme.cursorTrailEnabled),
+      effect: (theme && theme.cursorTrailEffect) || 'dots',
+      color: (theme && theme.cursorTrailColor) || '#38bdf8'
+    };
+    if (!window.__mmCursorTrailBound) {
+      window.__mmCursorTrailBound = true;
+      window.addEventListener('pointermove', e => {
+        if (e.pointerType !== 'mouse') return;
+        spawnCursorTrail(e.clientX, e.clientY);
+      }, { passive: true, capture: true });
+    }
+    try {
+      const blur = Math.max(0, Math.min(24, Number.isFinite(Number(theme.blurPx)) ? Number(theme.blurPx) : 12));
+      const rad = Math.max(6, Math.min(26, Number.isFinite(Number(theme.radiusPx)) ? Number(theme.radiusPx) : 14));
+      const acc = /^#[0-9a-f]{6}$/i.test(String(theme.accentColor || '')) ? theme.accentColor : '#38bdf8';
+      const rootEl = STATE.panel && STATE.panel.shadowRoot ? STATE.panel.shadowRoot.host : document.documentElement;
+      if (rootEl && rootEl.style) {
+        rootEl.style.setProperty('--mm-blur', `${blur}px`);
+        rootEl.style.setProperty('--mm-radius', `${rad}px`);
+        rootEl.style.setProperty('--mm-accent', acc);
+      }
+      if (STATE.panel && STATE.panel.shadowRoot) {
+        const sr = STATE.panel.shadowRoot;
+        let dynSt = sr.getElementById('mm-pro-theme-vars');
+        if (!dynSt) {
+          dynSt = document.createElement('style');
+          dynSt.id = 'mm-pro-theme-vars';
+          sr.appendChild(dynSt);
+        }
+        dynSt.textContent = `
+          .panel, .settings-card, .sched-card, .hud {
+            backdrop-filter: blur(${blur}px) !important;
+            -webkit-backdrop-filter: blur(${blur}px) !important;
+            border-radius: ${rad}px !important;
+          }
+          .quick-btn:hover, .btn:hover { border-color: ${acc} !important; }
+        `;
+      }
+    } catch (_) {}
     const scale = Math.max(65, Math.min(135, Number(theme.scale) || 100)) / 100;
     const op = Math.max(25, Math.min(100, Number(theme.opacity) || 90)) / 100;
     const br = Math.max(40, Math.min(130, Number(theme.brightness) || 100)) / 100;
@@ -5627,6 +6067,7 @@
     const URGENT_EXAM_RE = /(тест|тестик|тестуван|самостійн|самостоятельн|контрольн|лабораторн|лабораторк|діагностичн|підсумков|перевірочн|класрум|classroom|с\/р|к\/р)/i;
     const isUrgentExam = matches.keywords.some(k => URGENT_EXAM_RE.test(k));
     if (hasName) {
+      try { playAlertSound(); } catch (_) {}
       const isFollowup = Boolean(matches._followup);
       const sinceName = timestamp - STATE.lastNameTriggerAt;
       const lineAddedNewInfo = isFollowup || isUrgentExam || /\?|відповідай|ти тут|зайди|зроби|скільки/i.test(line);
@@ -7077,10 +7518,11 @@
       STATE.whisperAnalyser = analyser;
       const pcmBuf = new Float32Array(analyser.fftSize);
 
-      const SPEECH_RMS_THRESHOLD = 0.015;
-      const SILENCE_SPLIT_MS = 650;
+      const _vadTheme = loadUiTheme();
+      const SPEECH_RMS_THRESHOLD = Math.max(0.005, Math.min(0.045, Number(_vadTheme.vadThreshold) || 0.015));
+      const SILENCE_SPLIT_MS = Math.max(300, Math.min(1500, Number(_vadTheme.vadSilenceMs) || 650));
       const MIN_SPEECH_MS = 450;
-      const MAX_SEGMENT_MS = 12000;
+      const MAX_SEGMENT_MS = Math.max(6, Math.min(20, Number(_vadTheme.vadMaxChunkSec) || 12)) * 1000;
 
       let recording = false;
       let segStartAt = 0;
