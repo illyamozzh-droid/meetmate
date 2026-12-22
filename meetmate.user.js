@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      2.6.1
+// @version      2.7.0
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -1140,10 +1140,151 @@
     modeAdvBtn.style.cssText = 'flex:1;padding:6px 8px;border-radius:8px;border:none;font-size:12px;font-weight:700;cursor:pointer;transition:all .16s ease;';
     modeSwitchWrap.append(modeSimpleBtn, modeAdvBtn);
 
+    // --- Photoshop-style HSV 2D Square Color Picker (Trusted Types safe, zero innerHTML) ---
+    const hexToHsv = hex => {
+      const hStr = /^#[0-9a-f]{6}$/i.test(String(hex || '')) ? hex : '#38bdf8';
+      const r = parseInt(hStr.slice(1, 3), 16) / 255;
+      const g = parseInt(hStr.slice(3, 5), 16) / 255;
+      const b = parseInt(hStr.slice(5, 7), 16) / 255;
+      const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
+      let h = 0;
+      if (d !== 0) {
+        if (max === r) h = ((g - b) / d) % 6;
+        else if (max === g) h = (b - r) / d + 2;
+        else h = (r - g) / d + 4;
+        h *= 60;
+        if (h < 0) h += 360;
+      }
+      return { h, s: max === 0 ? 0 : d / max, v: max };
+    };
+    const hsvToHex = (h, s, v) => {
+      const c = v * s, x = c * (1 - Math.abs(((h / 60) % 2) - 1)), m = v - c;
+      let r = 0, g = 0, b = 0;
+      if (h < 60) [r, g, b] = [c, x, 0];
+      else if (h < 120) [r, g, b] = [x, c, 0];
+      else if (h < 180) [r, g, b] = [0, c, x];
+      else if (h < 240) [r, g, b] = [0, x, c];
+      else if (h < 300) [r, g, b] = [x, 0, c];
+      else [r, g, b] = [c, 0, x];
+      const toH = n => Math.round((n + m) * 255).toString(16).padStart(2, '0');
+      return `#${toH(r)}${toH(g)}${toH(b)}`;
+    };
+
+    const makeProColorPicker = (labelText, initialHex, onChange) => {
+      const wrap = document.createElement('div');
+      wrap.style.cssText = 'display:flex;flex-direction:column;gap:6px;padding:7px;border-radius:9px;background:rgba(15,23,42,0.58);border:1px solid rgba(255,255,255,0.12);';
+
+      const head = document.createElement('div');
+      head.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:6px;';
+      const lbl = document.createElement('span');
+      lbl.textContent = labelText;
+      lbl.style.cssText = 'font-size:11.5px;color:#e2e8f0;font-weight:700;';
+      const right = document.createElement('div');
+      right.style.cssText = 'display:flex;align-items:center;gap:5px;';
+      const preview = document.createElement('span');
+      preview.style.cssText = 'width:18px;height:18px;border-radius:5px;border:1px solid rgba(255,255,255,0.4);flex-shrink:0;';
+      const hexInp = document.createElement('input');
+      hexInp.type = 'text';
+      hexInp.maxLength = 7;
+      hexInp.style.cssText = 'width:70px;font-size:11px;font-family:monospace;padding:2px 5px;border-radius:5px;border:1px solid rgba(255,255,255,0.2);background:rgba(2,6,23,0.75);color:#f8fafc;text-align:center;';
+      right.append(preview, hexInp);
+      head.append(lbl, right);
+
+      const svWrap = document.createElement('div');
+      svWrap.style.cssText = 'position:relative;width:100%;height:112px;border-radius:7px;overflow:hidden;cursor:crosshair;touch-action:none;border:1px solid rgba(255,255,255,0.18);';
+      const svCanvas = document.createElement('canvas');
+      svCanvas.width = 220; svCanvas.height = 112;
+      svCanvas.style.cssText = 'width:100%;height:100%;display:block;';
+      const svKnob = document.createElement('div');
+      svKnob.style.cssText = 'position:absolute;width:12px;height:12px;border-radius:50%;border:2px solid #fff;box-shadow:0 0 0 1px #000,0 2px 5px rgba(0,0,0,0.6);transform:translate(-50%,-50%);pointer-events:none;';
+      svWrap.append(svCanvas, svKnob);
+
+      const hueWrap = document.createElement('div');
+      hueWrap.style.cssText = 'position:relative;width:100%;height:14px;border-radius:999px;cursor:ew-resize;touch-action:none;background:linear-gradient(to right,#f00,#ff0,#0f0,#0ff,#00f,#f0f,#f00);border:1px solid rgba(255,255,255,0.2);';
+      const hueKnob = document.createElement('div');
+      hueKnob.style.cssText = 'position:absolute;top:50%;width:14px;height:14px;border-radius:50%;border:2px solid #fff;box-shadow:0 0 0 1px #000;transform:translate(-50%,-50%);pointer-events:none;';
+      hueWrap.appendChild(hueKnob);
+
+      const swRow = document.createElement('div');
+      swRow.style.cssText = 'display:flex;gap:5px;flex-wrap:wrap;';
+
+      let hsv = hexToHsv(initialHex);
+      const drawSv = () => {
+        try {
+          const ctx = svCanvas.getContext('2d');
+          if (!ctx) return;
+          const w = svCanvas.width, h = svCanvas.height;
+          ctx.fillStyle = `hsl(${Math.round(hsv.h)},100%,50%)`;
+          ctx.fillRect(0, 0, w, h);
+          const gW = ctx.createLinearGradient(0, 0, w, 0);
+          gW.addColorStop(0, 'rgba(255,255,255,1)');
+          gW.addColorStop(1, 'rgba(255,255,255,0)');
+          ctx.fillStyle = gW;
+          ctx.fillRect(0, 0, w, h);
+          const gB = ctx.createLinearGradient(0, 0, 0, h);
+          gB.addColorStop(0, 'rgba(0,0,0,0)');
+          gB.addColorStop(1, 'rgba(0,0,0,1)');
+          ctx.fillStyle = gB;
+          ctx.fillRect(0, 0, w, h);
+        } catch (_) {}
+      };
+      const render = (emit = false) => {
+        const hex = hsvToHex(hsv.h, hsv.s, hsv.v);
+        preview.style.background = hex;
+        hexInp.value = hex;
+        svKnob.style.left = `${(hsv.s * 100).toFixed(1)}%`;
+        svKnob.style.top = `${((1 - hsv.v) * 100).toFixed(1)}%`;
+        hueKnob.style.left = `${((hsv.h / 360) * 100).toFixed(1)}%`;
+        hueKnob.style.background = `hsl(${Math.round(hsv.h)},100%,50%)`;
+        drawSv();
+        if (emit && onChange) onChange(hex);
+      };
+
+      const bindDrag = (el, handler) => {
+        let dragging = false;
+        const move = e => {
+          if (!dragging) return;
+          const rect = el.getBoundingClientRect();
+          const cx = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+          const cy = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
+          handler(rect.width ? cx / rect.width : 0, rect.height ? cy / rect.height : 0);
+        };
+        el.addEventListener('pointerdown', e => {
+          dragging = true;
+          try { el.setPointerCapture(e.pointerId); } catch (_) {}
+          move(e);
+        });
+        el.addEventListener('pointermove', move);
+        const stop = () => { dragging = false; };
+        el.addEventListener('pointerup', stop);
+        el.addEventListener('pointercancel', stop);
+      };
+      bindDrag(svWrap, (nx, ny) => { hsv.s = nx; hsv.v = 1 - ny; render(true); });
+      bindDrag(hueWrap, nx => { hsv.h = Math.min(359.9, nx * 360); render(true); });
+
+      hexInp.addEventListener('change', () => {
+        const v = hexInp.value.trim();
+        if (/^#[0-9a-f]{6}$/i.test(v)) { hsv = hexToHsv(v); render(true); }
+      });
+
+      ['#38bdf8', '#a855f7', '#10b981', '#f59e0b', '#f43f5e', '#facc15', '#ffffff'].forEach(hex => {
+        const sw = document.createElement('button');
+        sw.type = 'button';
+        sw.title = hex;
+        sw.style.cssText = `width:18px;height:18px;border-radius:50%;border:1px solid rgba(255,255,255,0.4);background:${hex};cursor:pointer;padding:0;`;
+        sw.addEventListener('click', () => { hsv = hexToHsv(hex); render(true); });
+        swRow.appendChild(sw);
+      });
+
+      render(false);
+      wrap.append(head, svWrap, hueWrap, swRow);
+      return { el: wrap, setHex: h => { hsv = hexToHsv(h); render(false); } };
+    };
+
     const proPanel = document.createElement('div');
-    proPanel.style.cssText = 'display:flex;flex-direction:column;gap:8px;border:1px solid rgba(56,189,248,0.32);border-radius:10px;padding:9px 10px;background:rgba(14,165,233,0.06);';
+    proPanel.style.cssText = 'display:flex;flex-direction:column;gap:8px;border:1px solid rgba(56,189,248,0.35);border-radius:10px;padding:10px;background:rgba(14,165,233,0.06);';
     const proTitle = document.createElement('div');
-    proTitle.textContent = '⚡ Просунуті налаштування (гнучке тюнінгування)';
+    proTitle.textContent = '⚡ Просунуті налаштування (живий тюнінг)';
     proTitle.style.cssText = 'font-size:12px;font-weight:800;color:#7dd3fc;';
 
     const makeProSlider = (labelTxt, min, max, step, val, unit, onInput) => {
@@ -1162,87 +1303,69 @@
       return { el: w, setVal: v => { r.value = String(v); lbl.textContent = `${labelTxt}: ${v}${unit}`; } };
     };
 
-    const pVad = makeProSlider('Чутливість мікрофона VAD', 0.005, 0.045, 0.001, curInitTheme.vadThreshold || 0.015, '', v => saveUiTheme({ vadThreshold: v }));
-    const pSil = makeProSlider('Пауза кінця фрази (Whisper)', 300, 1500, 50, curInitTheme.vadSilenceMs || 650, ' мс', v => saveUiTheme({ vadSilenceMs: v }));
-    const pMax = makeProSlider('Макс. довжина шматка аудіо', 6, 20, 1, curInitTheme.vadMaxChunkSec || 12, ' с', v => saveUiTheme({ vadMaxChunkSec: v }));
-    const pBlur = makeProSlider('Розмиття скла панелей (blur)', 0, 24, 1, Number.isFinite(Number(curInitTheme.blurPx)) ? curInitTheme.blurPx : 12, 'px', v => saveUiTheme({ blurPx: v }));
-    const pRad = makeProSlider('Заокруглення кутів панелей', 6, 26, 1, Number.isFinite(Number(curInitTheme.radiusPx)) ? curInitTheme.radiusPx : 14, 'px', v => saveUiTheme({ radiusPx: v }));
+    const makeProSec = txt => {
+      const d = document.createElement('div');
+      d.textContent = txt;
+      d.style.cssText = 'font-size:11.5px;font-weight:700;color:#7dd3fc;margin-top:4px;padding-top:7px;border-top:1px solid rgba(255,255,255,0.12);';
+      return d;
+    };
 
-    const accWrap = document.createElement('div');
-    const accLbl = document.createElement('div');
-    accLbl.textContent = 'Колір акценту інтерфейсу';
-    accLbl.style.cssText = 'font-size:11.5px;color:#e2e8f0;margin-bottom:4px;';
-    const accRow = document.createElement('div');
-    accRow.style.cssText = 'display:flex;gap:5px;flex-wrap:wrap;';
-    const accOptions = [
-      ['#38bdf8', 'Ціан'],
-      ['#a855f7', 'Фіолет'],
-      ['#10b981', 'М’ята'],
-      ['#f59e0b', 'Мідь']
-    ];
-    const accBtns = [];
-    const syncAccBtns = active => {
-      accBtns.forEach(([col, b]) => {
-        const on = col.toLowerCase() === String(active || '#38bdf8').toLowerCase();
-        b.style.borderColor = on ? col : 'rgba(255,255,255,0.16)';
-        b.style.boxShadow = on ? `0 0 8px ${col}66` : 'none';
+    // Section 1: Real Trigger & Response Logic
+    const secLogic = makeProSec('🎯 Реагування і анти-спам');
+    const pCooldown = makeProSlider('Кулдаун тригера імені', 5, 90, 1, Number(curInitTheme.cooldownSec) || CONFIG.COOLDOWN_SEC || 12, ' с', v => {
+      CONFIG.COOLDOWN_SEC = v;
+      saveSettingsObject({ COOLDOWN_SEC: v });
+      saveUiTheme({ cooldownSec: v });
+    });
+    const pRollCd = makeProSlider('Кулдаун переклички', 30, 300, 10, Number(curInitTheme.rollcallCooldownSec) || CONFIG.ROLLCALL_COOLDOWN_SEC || 180, ' с', v => {
+      CONFIG.ROLLCALL_COOLDOWN_SEC = v;
+      saveSettingsObject({ ROLLCALL_COOLDOWN_SEC: v });
+      saveUiTheme({ rollcallCooldownSec: v });
+    });
+
+    // Section 2: Whisper VAD
+    const secVad = makeProSec('🎙 Whisper VAD (чутливість мовлення)');
+    const pVad = makeProSlider('Поріг шуму VAD', 0.005, 0.045, 0.001, curInitTheme.vadThreshold || 0.015, '', v => saveUiTheme({ vadThreshold: v }));
+    const pSil = makeProSlider('Пауза кінця фрази', 300, 1500, 50, curInitTheme.vadSilenceMs || 650, ' мс', v => saveUiTheme({ vadSilenceMs: v }));
+    const pMax = makeProSlider('Макс. шматок аудіо', 6, 20, 1, curInitTheme.vadMaxChunkSec || 12, ' с', v => saveUiTheme({ vadMaxChunkSec: v }));
+
+    // Section 3: Deep UI Styling + Photoshop Accent Picker
+    const secStyle = makeProSec('🎨 Стиль панелей (живий вигляд)');
+    const pBlur = makeProSlider('Розмиття скла (blur)', 0, 24, 1, Number.isFinite(Number(curInitTheme.blurPx)) ? curInitTheme.blurPx : 12, 'px', v => saveUiTheme({ blurPx: v }));
+    const pRad = makeProSlider('Заокруглення кутів', 6, 26, 1, Number.isFinite(Number(curInitTheme.radiusPx)) ? curInitTheme.radiusPx : 14, 'px', v => saveUiTheme({ radiusPx: v }));
+    const pBorder = makeProSlider('Товщина рамки', 0, 4, 1, Number.isFinite(Number(curInitTheme.borderWidthPx)) ? curInitTheme.borderWidthPx : 1, 'px', v => saveUiTheme({ borderWidthPx: v }));
+    const pGlow = makeProSlider('Сила свічення панелей', 0, 100, 5, Number.isFinite(Number(curInitTheme.glowStrength)) ? curInitTheme.glowStrength : 35, '%', v => saveUiTheme({ glowStrength: v }));
+
+    const fontRow = document.createElement('div');
+    fontRow.style.cssText = 'display:flex;gap:4px;flex-wrap:wrap;';
+    const fontBtns = [];
+    const syncFontBtns = active => {
+      fontBtns.forEach(([k, b]) => {
+        const on = k === active;
+        b.style.borderColor = on ? 'rgba(56,189,248,0.9)' : 'rgba(255,255,255,0.16)';
+        b.style.background = on ? 'rgba(56,189,248,0.22)' : 'rgba(255,255,255,0.05)';
       });
     };
-    accOptions.forEach(([col, name]) => {
+    [['default', 'Стандарт'], ['mono', 'Моно'], ['rounded', 'М’який'], ['compact', 'Компакт']].forEach(([k, lbl]) => {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = 'quick-btn';
-      b.style.cssText = `flex:1;min-width:54px;padding:4px 6px;font-size:11px;display:flex;align-items:center;justify-content:center;gap:4px;`;
-      const dot = document.createElement('span');
-      dot.style.cssText = `width:9px;height:9px;border-radius:50%;background:${col};display:inline-block;flex-shrink:0;`;
-      b.append(dot, document.createTextNode(name));
+      b.style.cssText = 'flex:1;min-width:56px;padding:4px 6px;font-size:11px;';
+      b.textContent = lbl;
       b.addEventListener('click', () => {
-        syncAccBtns(col);
-        saveUiTheme({ accentColor: col });
+        syncFontBtns(k);
+        saveUiTheme({ fontFamilyPreset: k });
       });
-      accBtns.push([col, b]);
-      accRow.appendChild(b);
+      fontBtns.push([k, b]);
+      fontRow.appendChild(b);
     });
-    syncAccBtns(curInitTheme.accentColor || '#38bdf8');
-    accWrap.append(accLbl, accRow);
-
-    const proResetBtn = document.createElement('button');
-    proResetBtn.type = 'button';
-    proResetBtn.className = 'quick-btn';
-    proResetBtn.textContent = '↺ Скинути просунуті до стандартних';
-    proResetBtn.addEventListener('click', () => {
-      pVad.setVal(0.015);
-      pSil.setVal(650);
-      pMax.setVal(12);
-      pBlur.setVal(12);
-      pRad.setVal(14);
-      syncAccBtns('#38bdf8');
-      if (typeof sndSel !== 'undefined') sndSel.value = 'pixel';
-      if (typeof pSndVol !== 'undefined') pSndVol.setVal(45);
-      if (typeof trEnableChk !== 'undefined') trEnableChk.checked = false;
-      if (typeof syncTrFxBtns !== 'undefined') syncTrFxBtns('dots');
-      if (typeof trColInp !== 'undefined') trColInp.value = '#38bdf8';
-      saveUiTheme({
-        vadThreshold: 0.015,
-        vadSilenceMs: 650,
-        vadMaxChunkSec: 12,
-        blurPx: 12,
-        radiusPx: 14,
-        accentColor: '#38bdf8',
-        alertSoundEnabled: true,
-        alertSoundType: 'pixel',
-        alertSoundVolume: 45,
-        cursorTrailEnabled: false,
-        cursorTrailEffect: 'dots',
-        cursorTrailColor: '#38bdf8'
-      });
+    syncFontBtns(curInitTheme.fontFamilyPreset || 'default');
+    const accPicker = makeProColorPicker('Колір акценту інтерфейсу', curInitTheme.accentColor || '#38bdf8', hex => {
+      saveUiTheme({ accentColor: hex });
     });
 
-    // --- Alert sound on name trigger ---
-    const sndSep = document.createElement('div');
-    sndSep.textContent = '🔔 Звук сповіщення (коли назвали ім’я)';
-    sndSep.style.cssText = 'font-size:11.5px;font-weight:700;color:#7dd3fc;margin-top:4px;padding-top:6px;border-top:1px solid rgba(255,255,255,0.1);';
-
+    // Section 4: Alert sound
+    const sndSep = makeProSec('🔔 Звук сповіщення (коли назвали ім’я)');
     const sndRow = document.createElement('div');
     sndRow.style.cssText = 'display:flex;gap:6px;align-items:center;';
     const sndSel = document.createElement('select');
@@ -1262,9 +1385,8 @@
     sndSel.value = curInitTheme.alertSoundEnabled === false ? 'off' : (curInitTheme.alertSoundType || 'pixel');
     sndSel.addEventListener('change', () => {
       const v = sndSel.value;
-      if (v === 'off') {
-        saveUiTheme({ alertSoundEnabled: false, alertSoundType: 'pixel' });
-      } else {
+      if (v === 'off') saveUiTheme({ alertSoundEnabled: false, alertSoundType: 'pixel' });
+      else {
         saveUiTheme({ alertSoundEnabled: true, alertSoundType: v });
         try { playAlertSound(v); } catch (_) {}
       }
@@ -1274,21 +1396,17 @@
     sndTestBtn.className = 'quick-btn';
     sndTestBtn.textContent = '🔊 Тест';
     sndTestBtn.addEventListener('click', () => {
-      const v = sndSel.value === 'off' ? 'pixel' : sndSel.value;
-      try { playAlertSound(v); } catch (_) {}
+      try { playAlertSound(sndSel.value === 'off' ? 'pixel' : sndSel.value); } catch (_) {}
     });
     sndRow.append(sndSel, sndTestBtn);
     const pSndVol = makeProSlider('Гучність сигналу', 5, 100, 5, Number.isFinite(Number(curInitTheme.alertSoundVolume)) ? curInitTheme.alertSoundVolume : 45, '%', v => saveUiTheme({ alertSoundVolume: v }));
 
-    // --- Editable cursor trail ---
-    const trSep = document.createElement('div');
-    trSep.textContent = '✨ Слід за курсором (лише для миші)';
-    trSep.style.cssText = 'font-size:11.5px;font-weight:700;color:#7dd3fc;margin-top:4px;padding-top:6px;border-top:1px solid rgba(255,255,255,0.1);';
-
+    // Section 5: Editable cursor trail + Photoshop HSV color picker
+    const trSep = makeProSec('✨ Слід за курсором (живий тюнінг)');
     const trEnableRow = document.createElement('label');
     trEnableRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;color:#e2e8f0;cursor:pointer;';
     const trEnableTxt = document.createElement('span');
-    trEnableTxt.textContent = 'Увімкнути живий слід за курсором';
+    trEnableTxt.textContent = 'Увімкнути слід (працює при русі миші)';
     const trEnableChk = document.createElement('input');
     trEnableChk.type = 'checkbox';
     trEnableChk.checked = Boolean(curInitTheme.cursorTrailEnabled);
@@ -1297,12 +1415,6 @@
 
     const trFxRow = document.createElement('div');
     trFxRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:4px;';
-    const trFxList = [
-      ['dots', 'Крапки'],
-      ['sparks', 'Іскри'],
-      ['ring', 'Кільця'],
-      ['neon', 'Неон']
-    ];
     const trFxBtns = [];
     const syncTrFxBtns = active => {
       trFxBtns.forEach(([k, b]) => {
@@ -1311,7 +1423,7 @@
         b.style.background = on ? 'rgba(56,189,248,0.22)' : 'rgba(255,255,255,0.05)';
       });
     };
-    trFxList.forEach(([k, lbl]) => {
+    [['dots', 'Крапки'], ['sparks', 'Іскри'], ['ring', 'Кільця'], ['neon', 'Неон']].forEach(([k, lbl]) => {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = 'quick-btn';
@@ -1327,34 +1439,15 @@
     });
     syncTrFxBtns(curInitTheme.cursorTrailEffect || 'dots');
 
-    const trColRow = document.createElement('div');
-    trColRow.style.cssText = 'display:flex;align-items:center;gap:6px;font-size:11.5px;color:#e2e8f0;';
-    const trColLbl = document.createElement('span');
-    trColLbl.textContent = 'Колір сліду:';
-    const trColInp = document.createElement('input');
-    trColInp.type = 'color';
-    trColInp.value = /^#[0-9a-f]{6}$/i.test(String(curInitTheme.cursorTrailColor || '')) ? curInitTheme.cursorTrailColor : '#38bdf8';
-    trColInp.style.cssText = 'width:34px;height:24px;border:none;border-radius:6px;background:transparent;cursor:pointer;padding:0;';
-    trColInp.addEventListener('input', () => saveUiTheme({ cursorTrailColor: trColInp.value }));
-    const trSwatches = ['#38bdf8', '#a855f7', '#10b981', '#f59e0b', '#f43f5e', '#ffffff'];
-    trColRow.append(trColLbl, trColInp);
-    trSwatches.forEach(hex => {
-      const sw = document.createElement('button');
-      sw.type = 'button';
-      sw.title = hex;
-      sw.style.cssText = `width:18px;height:18px;border-radius:50%;border:1px solid rgba(255,255,255,0.35);background:${hex};cursor:pointer;padding:0;`;
-      sw.addEventListener('click', () => {
-        trColInp.value = hex;
-        saveUiTheme({ cursorTrailColor: hex });
-      });
-      trColRow.appendChild(sw);
+    const pTrInt = makeProSlider('Щільність (інтервал)', 10, 90, 2, Number(curInitTheme.cursorTrailIntervalMs) || 22, ' мс', v => saveUiTheme({ cursorTrailIntervalMs: v }));
+    const pTrDur = makeProSlider('Тривалість сліду', 180, 1200, 20, Number(curInitTheme.cursorTrailDurationMs) || 420, ' мс', v => saveUiTheme({ cursorTrailDurationMs: v }));
+    const pTrSize = makeProSlider('Розмір частинок', 4, 24, 1, Number(curInitTheme.cursorTrailSizePx) || 8, 'px', v => saveUiTheme({ cursorTrailSizePx: v }));
+    const trPicker = makeProColorPicker('Колір сліду за курсором', curInitTheme.cursorTrailColor || '#38bdf8', hex => {
+      saveUiTheme({ cursorTrailColor: hex });
     });
 
-    // --- Export / Import theme profile ---
-    const profSep = document.createElement('div');
-    profSep.textContent = '📦 Профіль оформлення (JSON)';
-    profSep.style.cssText = 'font-size:11.5px;font-weight:700;color:#7dd3fc;margin-top:4px;padding-top:6px;border-top:1px solid rgba(255,255,255,0.1);';
-
+    // Section 6: Theme JSON export/import
+    const profSep = makeProSec('📦 Профіль оформлення (JSON)');
     const profRow = document.createElement('div');
     profRow.style.cssText = 'display:flex;gap:6px;';
     const expThemeBtn = document.createElement('button');
@@ -1363,13 +1456,12 @@
     expThemeBtn.style.flex = '1';
     expThemeBtn.textContent = '📤 Експорт теми';
     expThemeBtn.addEventListener('click', async () => {
-      const t = loadUiTheme();
-      const safe = { ...t };
-      delete safe.stickerImg; // skip bulky base64 so string stays compact for Discord/TG
+      const safe = { ...loadUiTheme() };
+      delete safe.stickerImg;
       const json = JSON.stringify(safe);
       try {
         await navigator.clipboard.writeText(json);
-        alert('Тему скопійовано в буфер обміну! Можеш скинути другу.');
+        alert('Тему скопійовано в буфер обміну!');
       } catch (_) {
         window.prompt('Скопіюй JSON теми:', json);
       }
@@ -1391,17 +1483,47 @@
           if (Object.prototype.hasOwnProperty.call(parsed, k)) allowed[k] = parsed[k];
         });
         saveUiTheme(allowed);
-        alert('Тему застосовано! Онови сторінку або відкрий налаштування заново для повної синхронізації.');
+        alert('Тему застосовано! Онови сторінку для повної синхронізації.');
       } catch (err) {
         alert('Помилка імпорту теми: ' + ((err && err.message) || err));
       }
     });
     profRow.append(expThemeBtn, impThemeBtn);
 
+    const proResetBtn = document.createElement('button');
+    proResetBtn.type = 'button';
+    proResetBtn.className = 'quick-btn';
+    proResetBtn.textContent = '↺ Скинути просунуті до стандартних';
+    proResetBtn.addEventListener('click', () => {
+      pCooldown.setVal(12); CONFIG.COOLDOWN_SEC = 12;
+      pRollCd.setVal(180); CONFIG.ROLLCALL_COOLDOWN_SEC = 180;
+      pVad.setVal(0.015); pSil.setVal(650); pMax.setVal(12);
+      pBlur.setVal(12); pRad.setVal(14); pBorder.setVal(1); pGlow.setVal(35);
+      syncFontBtns('default');
+      accPicker.setHex('#38bdf8');
+      sndSel.value = 'pixel'; pSndVol.setVal(45);
+      trEnableChk.checked = false; syncTrFxBtns('dots');
+      pTrInt.setVal(22); pTrDur.setVal(420); pTrSize.setVal(8);
+      trPicker.setHex('#38bdf8');
+      saveSettingsObject({ COOLDOWN_SEC: 12, ROLLCALL_COOLDOWN_SEC: 180 });
+      saveUiTheme({
+        cooldownSec: 12, rollcallCooldownSec: 180,
+        vadThreshold: 0.015, vadSilenceMs: 650, vadMaxChunkSec: 12,
+        blurPx: 12, radiusPx: 14, borderWidthPx: 1, glowStrength: 35,
+        fontFamilyPreset: 'default', accentColor: '#38bdf8',
+        alertSoundEnabled: true, alertSoundType: 'pixel', alertSoundVolume: 45,
+        cursorTrailEnabled: false, cursorTrailEffect: 'dots', cursorTrailColor: '#38bdf8',
+        cursorTrailIntervalMs: 22, cursorTrailDurationMs: 420, cursorTrailSizePx: 8
+      });
+    });
+
     proPanel.append(
-      proTitle, pVad.el, pSil.el, pMax.el, pBlur.el, pRad.el, accWrap,
+      proTitle,
+      secLogic, pCooldown.el, pRollCd.el,
+      secVad, pVad.el, pSil.el, pMax.el,
+      secStyle, pBlur.el, pRad.el, pBorder.el, pGlow.el, fontRow, accPicker.el,
       sndSep, sndRow, pSndVol.el,
-      trSep, trEnableRow, trFxRow, trColRow,
+      trSep, trEnableRow, trFxRow, pTrInt.el, pTrDur.el, pTrSize.el, trPicker.el,
       profSep, profRow,
       proResetBtn
     );
@@ -5140,7 +5262,15 @@
     alertSoundVolume: 45,
     cursorTrailEnabled: false,
     cursorTrailEffect: 'dots',
-    cursorTrailColor: '#38bdf8'
+    cursorTrailColor: '#38bdf8',
+    cursorTrailIntervalMs: 22,
+    cursorTrailDurationMs: 420,
+    cursorTrailSizePx: 8,
+    borderWidthPx: 1,
+    glowStrength: 35,
+    fontFamilyPreset: 'default',
+    cooldownSec: 12,
+    rollcallCooldownSec: 180
   };
   function loadUiTheme() {
     try {
@@ -5615,31 +5745,40 @@
         meta.updateHideNativeStyle(true);
       };
 
+      const onMouseMoveLike = (x, y) => {
+        if (!STATE._cursorEnabled) return;
+        STATE._cursorIsMouse = true;
+        lastX = x;
+        lastY = y;
+        drawPos();
+      };
+
+      window.addEventListener('mousemove', e => {
+        if (Date.now() - (STATE._lastTouchTs || 0) < 1200) return;
+        onMouseMoveLike(e.clientX, e.clientY);
+      }, { passive: true, capture: true });
+
       window.addEventListener('pointermove', e => {
         if (!STATE._cursorEnabled) return;
-        if (e.pointerType === 'touch') {
+        const recentTouch = Date.now() - (STATE._lastTouchTs || 0) < 1200;
+        if (e.pointerType === 'touch' && recentTouch) {
           STATE._cursorIsMouse = false;
           drawPos();
           return;
         }
-        STATE._cursorIsMouse = true;
-        lastX = e.clientX;
-        lastY = e.clientY;
-        drawPos();
+        onMouseMoveLike(e.clientX, e.clientY);
       }, { passive: true, capture: true });
 
       window.addEventListener('pointerdown', e => {
         if (!STATE._cursorEnabled) return;
         if (e.pointerType === 'touch') {
+          STATE._lastTouchTs = Date.now();
           STATE._cursorIsMouse = false;
           drawPos();
           return;
         }
-        STATE._cursorIsMouse = true;
         pressed = true;
-        lastX = e.clientX;
-        lastY = e.clientY;
-        drawPos();
+        onMouseMoveLike(e.clientX, e.clientY);
       }, { passive: true, capture: true });
 
       window.addEventListener('pointerup', () => {
@@ -5648,6 +5787,7 @@
       }, { passive: true, capture: true });
 
       window.addEventListener('touchstart', () => {
+        STATE._lastTouchTs = Date.now();
         STATE._cursorIsMouse = false;
         drawPos();
       }, { passive: true, capture: true });
@@ -5710,49 +5850,38 @@
     const t = STATE._trailCfg;
     if (!t || !t.enabled) return;
     const now = performance.now();
-    if (now - (STATE._lastTrailTs || 0) < 28) return;
+    const minInt = Math.max(10, Math.min(90, Number(t.intervalMs) || 22));
+    if (now - (STATE._lastTrailTs || 0) < minInt) return;
     STATE._lastTrailTs = now;
 
     const color = /^#[0-9a-f]{6}$/i.test(String(t.color || '')) ? t.color : '#38bdf8';
     const fx = t.effect || 'dots';
+    const sz = Math.max(4, Math.min(24, Number(t.sizePx) || 8));
+    const dur = Math.max(180, Math.min(1200, Number(t.durationMs) || 420));
+    const half = sz / 2;
     const el = document.createElement('div');
     el.setAttribute('aria-hidden', 'true');
 
     if (fx === 'ring') {
-      el.style.cssText = `position:fixed;left:${x}px;top:${y}px;width:10px;height:10px;margin:-5px 0 0 -5px;border-radius:50%;border:2px solid ${color};pointer-events:none;z-index:2147483645;`;
+      el.style.cssText = `position:fixed;left:${x}px;top:${y}px;width:${sz + 4}px;height:${sz + 4}px;margin:-${(sz + 4) / 2}px 0 0 -${(sz + 4) / 2}px;border-radius:50%;border:2px solid ${color};pointer-events:none;z-index:2147483645;`;
       document.documentElement.appendChild(el);
-      const anim = el.animate([
-        { transform: 'scale(0.6)', opacity: 0.9 },
-        { transform: 'scale(2.8)', opacity: 0 }
-      ], { duration: 420, easing: 'ease-out' });
-      anim.onfinish = () => el.remove();
+      el.animate([{ transform: 'scale(0.6)', opacity: 0.9 }, { transform: 'scale(2.8)', opacity: 0 }], { duration: dur, easing: 'ease-out' }).onfinish = () => el.remove();
     } else if (fx === 'sparks') {
-      const dx = (Math.random() - 0.5) * 34;
-      const dy = (Math.random() - 0.5) * 34;
-      el.style.cssText = `position:fixed;left:${x}px;top:${y}px;width:5px;height:5px;margin:-2.5px 0 0 -2.5px;border-radius:1px;background:${color};box-shadow:0 0 8px ${color};pointer-events:none;z-index:2147483645;`;
+      const dx = (Math.random() - 0.5) * (sz * 4.5);
+      const dy = (Math.random() - 0.5) * (sz * 4.5);
+      const p = Math.max(3, sz * 0.7);
+      el.style.cssText = `position:fixed;left:${x}px;top:${y}px;width:${p}px;height:${p}px;margin:-${p / 2}px 0 0 -${p / 2}px;border-radius:1px;background:${color};box-shadow:0 0 ${sz}px ${color};pointer-events:none;z-index:2147483645;`;
       document.documentElement.appendChild(el);
-      const anim = el.animate([
-        { transform: 'translate(0,0) rotate(0deg) scale(1)', opacity: 1 },
-        { transform: `translate(${dx}px,${dy}px) rotate(135deg) scale(0.2)`, opacity: 0 }
-      ], { duration: 460, easing: 'ease-out' });
-      anim.onfinish = () => el.remove();
+      el.animate([{ transform: 'translate(0,0) rotate(0deg) scale(1)', opacity: 1 }, { transform: `translate(${dx}px,${dy}px) rotate(135deg) scale(0.2)`, opacity: 0 }], { duration: dur, easing: 'ease-out' }).onfinish = () => el.remove();
     } else if (fx === 'neon') {
-      el.style.cssText = `position:fixed;left:${x}px;top:${y}px;width:14px;height:14px;margin:-7px 0 0 -7px;border-radius:50%;background:${color};filter:blur(5px);pointer-events:none;z-index:2147483645;`;
+      const n = sz * 1.8;
+      el.style.cssText = `position:fixed;left:${x}px;top:${y}px;width:${n}px;height:${n}px;margin:-${n / 2}px 0 0 -${n / 2}px;border-radius:50%;background:${color};filter:blur(${Math.max(3, Math.round(sz * 0.6))}px);pointer-events:none;z-index:2147483645;`;
       document.documentElement.appendChild(el);
-      const anim = el.animate([
-        { transform: 'scale(1)', opacity: 0.72 },
-        { transform: 'scale(0.2)', opacity: 0 }
-      ], { duration: 380, easing: 'ease-out' });
-      anim.onfinish = () => el.remove();
+      el.animate([{ transform: 'scale(1)', opacity: 0.78 }, { transform: 'scale(0.2)', opacity: 0 }], { duration: dur, easing: 'ease-out' }).onfinish = () => el.remove();
     } else {
-      // dots
-      el.style.cssText = `position:fixed;left:${x}px;top:${y}px;width:7px;height:7px;margin:-3.5px 0 0 -3.5px;border-radius:50%;background:${color};box-shadow:0 0 6px ${color}99;pointer-events:none;z-index:2147483645;`;
+      el.style.cssText = `position:fixed;left:${x}px;top:${y}px;width:${sz}px;height:${sz}px;margin:-${half}px 0 0 -${half}px;border-radius:50%;background:${color};box-shadow:0 0 ${Math.max(4, sz)}px ${color}99;pointer-events:none;z-index:2147483645;`;
       document.documentElement.appendChild(el);
-      const anim = el.animate([
-        { transform: 'scale(1)', opacity: 0.85 },
-        { transform: 'scale(0.15)', opacity: 0 }
-      ], { duration: 360, easing: 'ease-out' });
-      anim.onfinish = () => el.remove();
+      el.animate([{ transform: 'scale(1)', opacity: 0.9 }, { transform: 'scale(0.15)', opacity: 0 }], { duration: dur, easing: 'ease-out' }).onfinish = () => el.remove();
     }
   }
 
@@ -5762,12 +5891,19 @@
     STATE._trailCfg = {
       enabled: Boolean(theme && theme.cursorTrailEnabled),
       effect: (theme && theme.cursorTrailEffect) || 'dots',
-      color: (theme && theme.cursorTrailColor) || '#38bdf8'
+      color: (theme && theme.cursorTrailColor) || '#38bdf8',
+      intervalMs: Number(theme && theme.cursorTrailIntervalMs) || 22,
+      durationMs: Number(theme && theme.cursorTrailDurationMs) || 420,
+      sizePx: Number(theme && theme.cursorTrailSizePx) || 8
     };
     if (!window.__mmCursorTrailBound) {
       window.__mmCursorTrailBound = true;
+      window.addEventListener('mousemove', e => {
+        if (Date.now() - (STATE._lastTouchTs || 0) < 1200) return;
+        spawnCursorTrail(e.clientX, e.clientY);
+      }, { passive: true, capture: true });
       window.addEventListener('pointermove', e => {
-        if (e.pointerType !== 'mouse') return;
+        if (e.pointerType === 'touch' && Date.now() - (STATE._lastTouchTs || 0) < 1200) return;
         spawnCursorTrail(e.clientX, e.clientY);
       }, { passive: true, capture: true });
     }
@@ -5789,11 +5925,24 @@
           dynSt.id = 'mm-pro-theme-vars';
           sr.appendChild(dynSt);
         }
+        const bw = Math.max(0, Math.min(4, Number.isFinite(Number(theme.borderWidthPx)) ? Number(theme.borderWidthPx) : 1));
+        const glow = Math.max(0, Math.min(100, Number.isFinite(Number(theme.glowStrength)) ? Number(theme.glowStrength) : 35)) / 100;
+        const glowPx = Math.round(glow * 26);
+        const fontMap = {
+          mono: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+          rounded: '"Trebuchet MS", "Nunito", ui-rounded, system-ui, sans-serif',
+          compact: 'system-ui, -apple-system, sans-serif',
+          default: ''
+        };
+        const ff = fontMap[theme.fontFamilyPreset || 'default'] || '';
         dynSt.textContent = `
           .panel, .settings-card, .sched-card, .hud {
             backdrop-filter: blur(${blur}px) !important;
             -webkit-backdrop-filter: blur(${blur}px) !important;
             border-radius: ${rad}px !important;
+            border-width: ${bw}px !important;
+            ${glowPx > 0 ? `box-shadow: 0 8px 32px rgba(0,0,0,0.45), 0 0 ${glowPx}px ${acc}44 !important;` : ''}
+            ${ff ? `font-family: ${ff} !important;` : ''}
           }
           .quick-btn:hover, .btn:hover { border-color: ${acc} !important; }
         `;
