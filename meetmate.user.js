@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      2.4.1
+// @version      2.4.4
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -1208,6 +1208,11 @@
         bgReset.textContent = '↺ Скинути стиль';
         bgReset.addEventListener('click', () => {
           stickerDbClear().catch(() => {});
+          cursorDbClear().catch(() => {});
+          if (STATE._cursorObjectUrl) {
+            try { URL.revokeObjectURL(STATE._cursorObjectUrl); } catch (_) {}
+            STATE._cursorObjectUrl = '';
+          }
           if (STATE._stickerObjectUrl) {
             try { URL.revokeObjectURL(STATE._stickerObjectUrl); } catch (_) {}
             STATE._stickerObjectUrl = '';
@@ -1218,20 +1223,110 @@
         });
         bgRow.append(bgLbl, bgReset);
 
+        const makeToggleSwitch = (labelText, initial, onToggle) => {
+          const row = document.createElement('div');
+          row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;padding:3px 0;cursor:pointer;user-select:none;';
+          const lbl = document.createElement('span');
+          lbl.textContent = labelText;
+          lbl.style.cssText = 'font-size:12px;color:#e2e8f0;flex:1;';
+          const track = document.createElement('button');
+          track.type = 'button';
+          track.setAttribute('role', 'switch');
+          track.style.cssText = 'position:relative;width:36px;height:20px;border-radius:999px;border:1px solid rgba(255,255,255,0.2);padding:0;cursor:pointer;transition:background .18s ease,border-color .18s ease;flex-shrink:0;';
+          const thumb = document.createElement('span');
+          thumb.style.cssText = 'position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#fff;transition:transform .18s ease;box-shadow:0 1px 3px rgba(0,0,0,0.4);pointer-events:none;';
+          track.appendChild(thumb);
+          let checked = Boolean(initial);
+          const setChecked = (val, emit = false) => {
+            checked = Boolean(val);
+            track.setAttribute('aria-checked', String(checked));
+            track.style.background = checked ? 'rgba(14,165,233,0.9)' : 'rgba(148,163,184,0.25)';
+            track.style.borderColor = checked ? 'rgba(56,189,248,0.95)' : 'rgba(255,255,255,0.18)';
+            thumb.style.transform = checked ? 'translateX(16px)' : 'translateX(0)';
+            if (emit && onToggle) onToggle(checked);
+          };
+          setChecked(checked, false);
+          const flip = () => setChecked(!checked, true);
+          track.addEventListener('click', ev => { ev.stopPropagation(); flip(); });
+          row.addEventListener('click', flip);
+          row.append(lbl, track);
+          return { el: row, setChecked, getChecked: () => checked };
+        };
+
         const stSep = document.createElement('div');
-        stSep.textContent = '📌 Міні-стікер (.png/.jpg/.gif/.mp4/.webm — кліки крізь нього)';
+        stSep.textContent = '📌 Кутові стікери (обидва + курсор працюють одночасно)';
         stSep.style.cssText = 'margin-top:6px;padding-top:8px;border-top:1px solid rgba(255,255,255,0.12);font-size:11.5px;font-weight:700;color:#93c5fd;';
 
-        const stRow = document.createElement('div');
-        stRow.style.cssText = 'display:flex;gap:6px;align-items:center;';
-        const stLbl = document.createElement('label');
-        stLbl.textContent = '📎 PNG / GIF / MP4 / WebM';
-        stLbl.style.cssText = 'flex:1;text-align:center;border:1px solid rgba(56,189,248,0.35);background:rgba(56,189,248,0.12);padding:6px;border-radius:8px;cursor:pointer;font-weight:700;';
-        const stInp = document.createElement('input');
-        stInp.type = 'file';
-        stInp.accept = 'image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm,.png,.jpg,.jpeg,.webp,.gif,.mp4,.webm';
-        stInp.style.display = 'none';
-        stInp.addEventListener('change', async ev => {
+        const imgOnInit = Boolean(cur.stickerImg) && cur.stickerImgEnabled !== false;
+        const animOnInit = Boolean(cur.stickerKind) && cur.stickerAnimEnabled !== false;
+
+        const tgImg = makeToggleSwitch('🖼 Показувати міні-картинку', imgOnInit, on => {
+          saveUiTheme({ stickerImgEnabled: on });
+        });
+
+        const stImgRow = document.createElement('div');
+        stImgRow.style.cssText = 'display:flex;gap:6px;align-items:center;';
+        const stImgLbl = document.createElement('label');
+        stImgLbl.textContent = '🖼 Картинка (PNG/JPG)';
+        stImgLbl.style.cssText = 'flex:1;text-align:center;border:1px solid rgba(56,189,248,0.35);background:rgba(56,189,248,0.12);padding:5px;border-radius:8px;cursor:pointer;font-weight:700;font-size:11.5px;';
+        const stImgInp = document.createElement('input');
+        stImgInp.type = 'file';
+        stImgInp.accept = 'image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp';
+        stImgInp.style.display = 'none';
+        stImgInp.addEventListener('change', ev => {
+          const file = ev.target.files && ev.target.files[0];
+          ev.target.value = '';
+          if (!file) return;
+          const isPng = /png|webp/i.test(`${file.type || ''} ${file.name || ''}`);
+          const reader = new FileReader();
+          reader.onload = () => {
+            const img = new Image();
+            img.onload = () => {
+              const maxSide = 480;
+              const ratio = Math.min(1, maxSide / Math.max(img.width, img.height));
+              const c = document.createElement('canvas');
+              c.width = Math.max(1, Math.round(img.width * ratio));
+              c.height = Math.max(1, Math.round(img.height * ratio));
+              c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+              const dataUrl = isPng ? c.toDataURL('image/png') : c.toDataURL('image/jpeg', 0.82);
+              tgImg.setChecked(true, false);
+              saveUiTheme({ stickerImg: dataUrl, stickerImgEnabled: true });
+            };
+            img.src = String(reader.result || '');
+          };
+          reader.readAsDataURL(file);
+        });
+        stImgLbl.appendChild(stImgInp);
+        const stImgClear = document.createElement('button');
+        stImgClear.type = 'button';
+        stImgClear.className = 'quick-btn';
+        stImgClear.textContent = '✕';
+        stImgClear.title = 'Видалити міні-картинку';
+        stImgClear.addEventListener('click', () => {
+          tgImg.setChecked(false, false);
+          saveUiTheme({ stickerImg: '', stickerImgEnabled: false });
+        });
+        stImgRow.append(stImgLbl, stImgClear);
+
+        const sStSize = makeSlider('Розмір картинки', 40, 420, cur.stickerImgSize || cur.stickerSize || 120, 'px', v => saveUiTheme({ stickerImgSize: v }));
+        const sStOp = makeSlider('Прозорість картинки', 10, 100, cur.stickerImgOpacity || cur.stickerOpacity || 85, '%', v => saveUiTheme({ stickerImgOpacity: v }));
+        const sStX = makeSlider('Картинка X (ліво↔право)', 0, 100, Number.isFinite(Number(cur.stickerImgX)) ? cur.stickerImgX : (cur.stickerX ?? 2), '%', v => saveUiTheme({ stickerImgX: v }));
+        const sStY = makeSlider('Картинка Y (верх↔низ)', 0, 100, Number.isFinite(Number(cur.stickerImgY)) ? cur.stickerImgY : (cur.stickerY ?? 2), '%', v => saveUiTheme({ stickerImgY: v }));
+
+        const tgAnim = makeToggleSwitch('🎞 Показувати анімацію (GIF/відео)', animOnInit, on => {
+          saveUiTheme({ stickerAnimEnabled: on });
+        });
+
+        const stAnimRow = document.createElement('div');
+        stAnimRow.style.cssText = 'display:flex;gap:6px;align-items:center;';
+        const stAnimLbl = document.createElement('label');
+        stAnimLbl.textContent = '🎞 Анімація (GIF/MP4/WebM)';
+        stAnimLbl.style.cssText = 'flex:1;text-align:center;border:1px solid rgba(168,85,247,0.4);background:rgba(168,85,247,0.12);padding:5px;border-radius:8px;cursor:pointer;font-weight:700;font-size:11.5px;';
+        const stAnimInp = document.createElement('input');
+        stAnimInp.type = 'file';
+        stAnimInp.accept = 'image/gif,image/webp,video/mp4,video/webm,.gif,.webp,.mp4,.webm';
+        stAnimInp.style.display = 'none';
+        stAnimInp.addEventListener('change', async ev => {
           const file = ev.target.files && ev.target.files[0];
           ev.target.value = '';
           if (!file) return;
@@ -1240,56 +1335,28 @@
             return;
           }
           const meta = `${file.type || ''} ${file.name || ''}`.toLowerCase();
-          const isVideo = /^video\/|\.(mp4|webm|mov)(\s|$)/.test(meta);
-          const isAnimatedRaw = /gif|webp/.test(meta);
+          const kind = /^video\/|\.(mp4|webm|mov)(\s|$)/.test(meta) ? 'video' : 'image';
           try {
-            if (isVideo || isAnimatedRaw) {
-              const kind = isVideo ? 'video' : 'image';
-              await stickerDbPut(file, kind, file.type || (isVideo ? 'video/mp4' : 'image/gif'));
-              if (STATE._stickerObjectUrl) {
-                try { URL.revokeObjectURL(STATE._stickerObjectUrl); } catch (_) {}
-              }
-              STATE._stickerObjectUrl = URL.createObjectURL(file);
-              STATE._stickerMediaKind = kind;
-              STATE._stickerLoaded = true;
-              saveUiTheme({ stickerImg: '', stickerKind: kind });
-              return;
+            await stickerDbPut(file, kind, file.type || (kind === 'video' ? 'video/mp4' : 'image/gif'));
+            if (STATE._stickerObjectUrl) {
+              try { URL.revokeObjectURL(STATE._stickerObjectUrl); } catch (_) {}
             }
-            const isPng = /png/.test(meta);
-            const reader = new FileReader();
-            reader.onload = () => {
-              const img = new Image();
-              img.onload = () => {
-                const maxSide = 480;
-                const ratio = Math.min(1, maxSide / Math.max(img.width, img.height));
-                const c = document.createElement('canvas');
-                c.width = Math.max(1, Math.round(img.width * ratio));
-                c.height = Math.max(1, Math.round(img.height * ratio));
-                c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-                const dataUrl = isPng ? c.toDataURL('image/png') : c.toDataURL('image/jpeg', 0.82);
-                stickerDbClear().catch(() => {});
-                if (STATE._stickerObjectUrl) {
-                  try { URL.revokeObjectURL(STATE._stickerObjectUrl); } catch (_) {}
-                  STATE._stickerObjectUrl = '';
-                }
-                STATE._stickerMediaKind = '';
-                STATE._stickerLoaded = false;
-                saveUiTheme({ stickerImg: dataUrl, stickerKind: '' });
-              };
-              img.src = String(reader.result || '');
-            };
-            reader.readAsDataURL(file);
+            STATE._stickerObjectUrl = URL.createObjectURL(file);
+            STATE._stickerMediaKind = kind;
+            STATE._stickerLoaded = true;
+            tgAnim.setChecked(true, false);
+            saveUiTheme({ stickerKind: kind, stickerAnimEnabled: true });
           } catch (err) {
-            alert('Не вдалося зберегти стікер: ' + ((err && err.message) || err));
+            alert('Не вдалося зберегти анімацію: ' + ((err && err.message) || err));
           }
         });
-        stLbl.appendChild(stInp);
-
-        const stClear = document.createElement('button');
-        stClear.type = 'button';
-        stClear.className = 'quick-btn';
-        stClear.textContent = '✕ Прибрати';
-        stClear.addEventListener('click', () => {
+        stAnimLbl.appendChild(stAnimInp);
+        const stAnimClear = document.createElement('button');
+        stAnimClear.type = 'button';
+        stAnimClear.className = 'quick-btn';
+        stAnimClear.textContent = '✕';
+        stAnimClear.title = 'Видалити анімацію';
+        stAnimClear.addEventListener('click', () => {
           stickerDbClear().catch(() => {});
           if (STATE._stickerObjectUrl) {
             try { URL.revokeObjectURL(STATE._stickerObjectUrl); } catch (_) {}
@@ -1297,16 +1364,145 @@
           }
           STATE._stickerMediaKind = '';
           STATE._stickerLoaded = false;
-          saveUiTheme({ stickerImg: '', stickerKind: '' });
+          tgAnim.setChecked(false, false);
+          saveUiTheme({ stickerKind: '', stickerAnimEnabled: false });
         });
-        stRow.append(stLbl, stClear);
+        stAnimRow.append(stAnimLbl, stAnimClear);
 
-        const sStSize = makeSlider('Розмір стікера', 40, 420, cur.stickerSize, 'px', v => saveUiTheme({ stickerSize: v }));
-        const sStOp = makeSlider('Прозорість стікера', 10, 100, cur.stickerOpacity, '%', v => saveUiTheme({ stickerOpacity: v }));
-        const sStX = makeSlider('Позиція X (ліво↔право)', 0, 100, cur.stickerX, '%', v => saveUiTheme({ stickerX: v }));
-        const sStY = makeSlider('Позиція Y (верх↔низ)', 0, 100, cur.stickerY, '%', v => saveUiTheme({ stickerY: v }));
+        const sAnSize = makeSlider('Розмір анімації', 40, 420, cur.stickerAnimSize || 150, 'px', v => saveUiTheme({ stickerAnimSize: v }));
+        const sAnOp = makeSlider('Прозорість анімації', 10, 100, cur.stickerAnimOpacity || 90, '%', v => saveUiTheme({ stickerAnimOpacity: v }));
+        const sAnX = makeSlider('Анімація X (ліво↔право)', 0, 100, Number.isFinite(Number(cur.stickerAnimX)) ? cur.stickerAnimX : 2, '%', v => saveUiTheme({ stickerAnimX: v }));
+        const sAnY = makeSlider('Анімація Y (верх↔низ)', 0, 100, Number.isFinite(Number(cur.stickerAnimY)) ? cur.stickerAnimY : 95, '%', v => saveUiTheme({ stickerAnimY: v }));
 
-        thBody.append(sScale, sOp, sBr, cornerRow, bgRow, stSep, stRow, sStSize, sStOp, sStX, sStY);
+        const curSep = document.createElement('div');
+        curSep.textContent = '🖱 Кастомний курсор (ПК + планшет з мишкою)';
+        curSep.style.cssText = 'margin-top:6px;padding-top:8px;border-top:1px solid rgba(255,255,255,0.12);font-size:11.5px;font-weight:700;color:#93c5fd;';
+
+        const tgCurEnable = makeToggleSwitch('Увімкнути (авто-ховається на тачі)', Boolean(cur.cursorEnabled), on => {
+          saveUiTheme({ cursorEnabled: on });
+        });
+        const tgCurHide = makeToggleSwitch('Ховати стандартну стрілку', cur.cursorHideNative !== false, on => {
+          saveUiTheme({ cursorHideNative: on });
+        });
+
+        const curStylesRow = document.createElement('div');
+        curStylesRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:4px;';
+        const curPresets = [
+          ['chip', 'Чіп'],
+          ['dot', 'Крапка'],
+          ['pixel', 'Піксель'],
+          ['crosshair', 'Приціл'],
+          ['custom', 'Свій']
+        ];
+        const curStyleBtns = [];
+        const syncCurStyleBtns = active => {
+          curStyleBtns.forEach(([k, b]) => {
+            const on = k === active;
+            b.style.borderColor = on ? 'rgba(56,189,248,0.85)' : 'rgba(255,255,255,0.16)';
+            b.style.background = on ? 'rgba(56,189,248,0.22)' : 'rgba(255,255,255,0.05)';
+          });
+        };
+        curPresets.forEach(([key, label]) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'quick-btn';
+          btn.style.cssText = 'flex:1;min-width:52px;padding:4px 6px;font-size:11px;';
+          btn.textContent = label;
+          btn.addEventListener('click', () => {
+            syncCurStyleBtns(key);
+            tgCurEnable.setChecked(true, false);
+            saveUiTheme({ cursorStyle: key, cursorEnabled: true });
+          });
+          curStyleBtns.push([key, btn]);
+          curStylesRow.appendChild(btn);
+        });
+        syncCurStyleBtns(cur.cursorStyle || 'chip');
+
+        const curFileRow = document.createElement('div');
+        curFileRow.style.cssText = 'display:flex;gap:6px;align-items:center;';
+        const curFileLbl = document.createElement('label');
+        curFileLbl.textContent = '📎 Файл (.png/.gif/.cur/.webp)';
+        curFileLbl.style.cssText = 'flex:1;text-align:center;border:1px solid rgba(56,189,248,0.35);background:rgba(56,189,248,0.12);padding:5px;border-radius:8px;cursor:pointer;font-weight:700;font-size:11.5px;';
+        const curFileInp = document.createElement('input');
+        curFileInp.type = 'file';
+        curFileInp.accept = 'image/png,image/gif,image/webp,image/svg+xml,image/x-icon,.png,.gif,.webp,.svg,.cur,.ani,.ico';
+        curFileInp.style.display = 'none';
+        curFileInp.addEventListener('change', async ev => {
+          const file = ev.target.files && ev.target.files[0];
+          ev.target.value = '';
+          if (!file) return;
+          if (file.size > 10 * 1024 * 1024) {
+            alert('Файл завеликий для курсора (макс. 10 МБ).');
+            return;
+          }
+          try {
+            await cursorDbPut(file, file.type || 'image/png');
+            if (STATE._cursorObjectUrl) {
+              try { URL.revokeObjectURL(STATE._cursorObjectUrl); } catch (_) {}
+            }
+            STATE._cursorObjectUrl = URL.createObjectURL(file);
+            syncCurStyleBtns('custom');
+            tgCurEnable.setChecked(true, false);
+            saveUiTheme({ cursorEnabled: true, cursorStyle: 'custom', cursorHasCustom: true, cursorUrl: '' });
+          } catch (err) {
+            alert('Не вдалося зберегти курсор: ' + ((err && err.message) || err));
+          }
+        });
+        curFileLbl.appendChild(curFileInp);
+
+        const curClearBtn = document.createElement('button');
+        curClearBtn.type = 'button';
+        curClearBtn.className = 'quick-btn';
+        curClearBtn.textContent = '✕';
+        curClearBtn.title = 'Скинути свій курсор';
+        curClearBtn.addEventListener('click', () => {
+          cursorDbClear().catch(() => {});
+          if (STATE._cursorObjectUrl) {
+            try { URL.revokeObjectURL(STATE._cursorObjectUrl); } catch (_) {}
+            STATE._cursorObjectUrl = '';
+          }
+          curUrlInp.value = '';
+          syncCurStyleBtns('chip');
+          saveUiTheme({ cursorStyle: 'chip', cursorHasCustom: false, cursorUrl: '' });
+        });
+        curFileRow.append(curFileLbl, curClearBtn);
+
+        const curUrlRow = document.createElement('div');
+        curUrlRow.style.cssText = 'display:flex;gap:6px;align-items:center;';
+        const curUrlInp = document.createElement('input');
+        curUrlInp.type = 'url';
+        curUrlInp.placeholder = 'Або URL курсора з сайту (https://...)';
+        curUrlInp.value = cur.cursorUrl || '';
+        curUrlInp.style.cssText = 'flex:1;min-width:0;font-size:11px;padding:5px 7px;border-radius:7px;border:1px solid rgba(255,255,255,0.18);background:rgba(15,23,42,0.7);color:#f8fafc;';
+        const curUrlBtn = document.createElement('button');
+        curUrlBtn.type = 'button';
+        curUrlBtn.className = 'quick-btn';
+        curUrlBtn.textContent = 'ОК';
+        curUrlBtn.addEventListener('click', () => {
+          const u = curUrlInp.value.trim();
+          if (!u) {
+            saveUiTheme({ cursorUrl: '', cursorStyle: cur.cursorHasCustom ? 'custom' : 'chip' });
+            return;
+          }
+          if (!/^https:\/\//i.test(u)) {
+            alert('Для безпеки дозволені лише посилання https://');
+            return;
+          }
+          syncCurStyleBtns('custom');
+          tgCurEnable.setChecked(true, false);
+          saveUiTheme({ cursorEnabled: true, cursorStyle: 'custom', cursorUrl: u });
+        });
+        curUrlRow.append(curUrlInp, curUrlBtn);
+
+        const sCurSize = makeSlider('Розмір курсора', 16, 64, cur.cursorSize || 28, 'px', v => saveUiTheme({ cursorSize: v }));
+
+        thBody.append(
+          sScale, sOp, sBr, cornerRow, bgRow,
+          stSep,
+          tgImg.el, stImgRow, sStSize, sStOp, sStX, sStY,
+          tgAnim.el, stAnimRow, sAnSize, sAnOp, sAnX, sAnY,
+          curSep, tgCurEnable.el, curStylesRow, curFileRow, curUrlRow, tgCurHide.el, sCurSize
+        );
         thDetails.append(thSummary, thBody);
         return thDetails;
       })(), advKeysDetails, expRow, openSchedBtn, settingsActions
@@ -4612,11 +4808,27 @@
     panelPos: null,
     hudPos: null,
     stickerImg: '',
+    stickerImgEnabled: true,
+    stickerImgSize: 120,
+    stickerImgOpacity: 85,
+    stickerImgX: 2,
+    stickerImgY: 2,
     stickerKind: '',
+    stickerAnimEnabled: true,
+    stickerAnimSize: 150,
+    stickerAnimOpacity: 90,
+    stickerAnimX: 2,
+    stickerAnimY: 95,
     stickerSize: 120,
     stickerOpacity: 85,
     stickerX: 2,
-    stickerY: 2
+    stickerY: 2,
+    cursorEnabled: false,
+    cursorStyle: 'chip',
+    cursorSize: 28,
+    cursorHideNative: true,
+    cursorHasCustom: false,
+    cursorUrl: ''
   };
   function loadUiTheme() {
     try {
@@ -4793,77 +5005,10 @@
   }
 
   function applyCornerSticker(t) {
-    const existing = document.getElementById('meetmate-corner-sticker');
-    const hasIdbMedia = Boolean(t && t.stickerKind);
-    const hasLegacyImg = Boolean(t && t.stickerImg);
-    if (!t || (!hasIdbMedia && !hasLegacyImg)) {
-      if (existing) existing.remove();
-      return;
-    }
+    const legacy = document.getElementById('meetmate-corner-sticker');
+    if (legacy) legacy.remove();
 
-    let mediaUrl = hasLegacyImg ? t.stickerImg : '';
-    let mediaKind = hasLegacyImg ? 'image' : (t.stickerKind === 'video' ? 'video' : 'image');
-
-    if (hasIdbMedia) {
-      if (STATE._stickerObjectUrl && STATE._stickerMediaKind === mediaKind) {
-        mediaUrl = STATE._stickerObjectUrl;
-      } else {
-        if (!STATE._stickerLoading) {
-          STATE._stickerLoading = true;
-          stickerDbGet().then(rec => {
-            STATE._stickerLoading = false;
-            if (!rec || !rec.blob) return;
-            if (STATE._stickerObjectUrl) {
-              try { URL.revokeObjectURL(STATE._stickerObjectUrl); } catch (_) {}
-            }
-            STATE._stickerObjectUrl = URL.createObjectURL(rec.blob);
-            STATE._stickerMediaKind = rec.kind === 'video' ? 'video' : 'image';
-            STATE._stickerLoaded = true;
-            applyCornerSticker(loadUiTheme());
-          }).catch(() => { STATE._stickerLoading = false; });
-        }
-        return;
-      }
-    }
-
-    const wantTag = mediaKind === 'video' ? 'VIDEO' : 'IMG';
-    let el = existing;
-    if (el && el.tagName !== wantTag) {
-      el.remove();
-      el = null;
-    }
-    if (!el) {
-      el = document.createElement(wantTag === 'VIDEO' ? 'video' : 'img');
-      el.id = 'meetmate-corner-sticker';
-      el.setAttribute('aria-hidden', 'true');
-      if (wantTag === 'VIDEO') {
-        el.muted = true;
-        el.defaultMuted = true;
-        el.loop = true;
-        el.autoplay = true;
-        el.playsInline = true;
-        el.disablePictureInPicture = true;
-        el.setAttribute('muted', '');
-        el.setAttribute('loop', '');
-        el.setAttribute('autoplay', '');
-        el.setAttribute('playsinline', '');
-      } else {
-        el.alt = '';
-      }
-      document.body.appendChild(el);
-    }
-    if (el.src !== mediaUrl) {
-      el.src = mediaUrl;
-      if (wantTag === 'VIDEO') el.play().catch(() => {});
-    } else if (wantTag === 'VIDEO' && el.paused) {
-      el.play().catch(() => {});
-    }
-
-    const sz = Math.max(40, Math.min(420, Number(t.stickerSize) || 120));
-    const op = Math.max(10, Math.min(100, Number(t.stickerOpacity) || 85)) / 100;
-    const x = Math.max(0, Math.min(100, Number.isFinite(Number(t.stickerX)) ? Number(t.stickerX) : 2));
-    const y = Math.max(0, Math.min(100, Number.isFinite(Number(t.stickerY)) ? Number(t.stickerY) : 2));
-    el.style.cssText = [
+    const makeCss = (sz, op, x, y) => [
       'position:fixed',
       `left:${x}%`,
       `top:${y}%`,
@@ -4882,10 +5027,320 @@
       'object-fit:contain',
       'background:transparent'
     ].join(';');
+
+    // Layer 1: Static mini-image (#meetmate-corner-img)
+    const imgEl = document.getElementById('meetmate-corner-img');
+    const showImg = Boolean(t && t.stickerImg && t.stickerImgEnabled !== false);
+    if (!showImg) {
+      if (imgEl) imgEl.remove();
+    } else {
+      let el = imgEl;
+      if (!el) {
+        el = document.createElement('img');
+        el.id = 'meetmate-corner-img';
+        el.alt = '';
+        el.setAttribute('aria-hidden', 'true');
+        document.body.appendChild(el);
+      }
+      if (el.src !== t.stickerImg) el.src = t.stickerImg;
+      const sz = Math.max(40, Math.min(420, Number(t.stickerImgSize || t.stickerSize) || 120));
+      const op = Math.max(10, Math.min(100, Number(t.stickerImgOpacity || t.stickerOpacity) || 85)) / 100;
+      const xRaw = Number.isFinite(Number(t.stickerImgX)) ? Number(t.stickerImgX) : Number(t.stickerX);
+      const yRaw = Number.isFinite(Number(t.stickerImgY)) ? Number(t.stickerImgY) : Number(t.stickerY);
+      const x = Math.max(0, Math.min(100, Number.isFinite(xRaw) ? xRaw : 2));
+      const y = Math.max(0, Math.min(100, Number.isFinite(yRaw) ? yRaw : 2));
+      el.style.cssText = makeCss(sz, op, x, y);
+    }
+
+    // Layer 2: Animated GIF/WebP or looping MP4/WebM (#meetmate-corner-anim)
+    const animEl = document.getElementById('meetmate-corner-anim');
+    const showAnim = Boolean(t && t.stickerKind && t.stickerAnimEnabled !== false);
+    if (!showAnim) {
+      if (animEl) animEl.remove();
+    } else {
+      const mediaKind = t.stickerKind === 'video' ? 'video' : 'image';
+      if (STATE._stickerObjectUrl && STATE._stickerMediaKind === mediaKind) {
+        const wantTag = mediaKind === 'video' ? 'VIDEO' : 'IMG';
+        let el = animEl;
+        if (el && el.tagName !== wantTag) {
+          el.remove();
+          el = null;
+        }
+        if (!el) {
+          el = document.createElement(wantTag === 'VIDEO' ? 'video' : 'img');
+          el.id = 'meetmate-corner-anim';
+          el.setAttribute('aria-hidden', 'true');
+          if (wantTag === 'VIDEO') {
+            el.muted = true;
+            el.defaultMuted = true;
+            el.loop = true;
+            el.autoplay = true;
+            el.playsInline = true;
+            el.disablePictureInPicture = true;
+            el.setAttribute('muted', '');
+            el.setAttribute('loop', '');
+            el.setAttribute('autoplay', '');
+            el.setAttribute('playsinline', '');
+          } else {
+            el.alt = '';
+          }
+          document.body.appendChild(el);
+        }
+        if (el.src !== STATE._stickerObjectUrl) {
+          el.src = STATE._stickerObjectUrl;
+          if (wantTag === 'VIDEO') el.play().catch(() => {});
+        } else if (wantTag === 'VIDEO' && el.paused) {
+          el.play().catch(() => {});
+        }
+        const sz = Math.max(40, Math.min(420, Number(t.stickerAnimSize) || 150));
+        const op = Math.max(10, Math.min(100, Number(t.stickerAnimOpacity) || 90)) / 100;
+        const x = Math.max(0, Math.min(100, Number.isFinite(Number(t.stickerAnimX)) ? Number(t.stickerAnimX) : 2));
+        const y = Math.max(0, Math.min(100, Number.isFinite(Number(t.stickerAnimY)) ? Number(t.stickerAnimY) : 95));
+        el.style.cssText = makeCss(sz, op, x, y);
+      } else if (!STATE._stickerLoading) {
+        STATE._stickerLoading = true;
+        stickerDbGet().then(rec => {
+          STATE._stickerLoading = false;
+          if (!rec || !rec.blob) return;
+          if (STATE._stickerObjectUrl) {
+            try { URL.revokeObjectURL(STATE._stickerObjectUrl); } catch (_) {}
+          }
+          STATE._stickerObjectUrl = URL.createObjectURL(rec.blob);
+          STATE._stickerMediaKind = rec.kind === 'video' ? 'video' : 'image';
+          STATE._stickerLoaded = true;
+          applyCornerSticker(loadUiTheme());
+        }).catch(() => { STATE._stickerLoading = false; });
+      }
+    }
+  }
+
+  async function cursorDbPut(blob, mime) {
+    const db = await openStickerDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction('kv', 'readwrite');
+      tx.objectStore('kv').put({ blob, mime, updatedAt: Date.now() }, 'custom_cursor');
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => reject(tx.error || new Error('IndexedDB write error'));
+    });
+  }
+
+  async function cursorDbGet() {
+    const db = await openStickerDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction('kv', 'readonly');
+      const req = tx.objectStore('kv').get('custom_cursor');
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => reject(req.error || new Error('IndexedDB read error'));
+    });
+  }
+
+  async function cursorDbClear() {
+    const db = await openStickerDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction('kv', 'readwrite');
+      tx.objectStore('kv').delete('custom_cursor');
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => reject(tx.error || new Error('IndexedDB delete error'));
+    });
+  }
+
+  function getBuiltinCursorMarkup(styleName) {
+    if (styleName === 'dot') {
+      return `<svg viewBox="0 0 32 32" width="100%" height="100%" style="display:block;overflow:visible;">
+        <circle cx="16" cy="16" r="10" fill="none" stroke="#38bdf8" stroke-width="2" opacity="0.85"/>
+        <circle cx="16" cy="16" r="3.5" fill="#22d3ee"/>
+      </svg>`;
+    }
+    if (styleName === 'crosshair') {
+      return `<svg viewBox="0 0 32 32" width="100%" height="100%" style="display:block;overflow:visible;">
+        <path d="M16 3v9M16 20v9M3 16h9M20 16h9" stroke="#22d3ee" stroke-width="2.2" stroke-linecap="round"/>
+        <circle cx="16" cy="16" r="2.2" fill="#f8fafc"/>
+      </svg>`;
+    }
+    if (styleName === 'pixel') {
+      return `<svg viewBox="0 0 16 16" width="100%" height="100%" shape-rendering="crispEdges" style="display:block;">
+        <path d="M1 1h2v1h1v1h1v1h1v1h1v1h1v1h1v1h1v1h1v1H7v1H6v1H5v1H4v1H2v-2H1V1z" fill="#0f172a"/>
+        <path d="M2 2h1v1h1v1h1v1h1v1h1v1h1v1h1v1H6v1H5v1H4v1H3v-1H2V2z" fill="#22d3ee"/>
+        <rect x="2" y="2" width="1" height="8" fill="#a5f3fc"/>
+      </svg>`;
+    }
+    return `<svg viewBox="0 0 28 28" width="100%" height="100%" style="display:block;overflow:visible;">
+      <path d="M3 2L22 13L13.5 15.2L10.2 24L3 2Z" fill="#0f172a" stroke="#22d3ee" stroke-width="2" stroke-linejoin="round"/>
+      <path d="M6.5 6.8L16.5 12.6L11.8 13.8L9.9 18.8L6.5 6.8Z" fill="#0ea5e9" opacity="0.9"/>
+      <circle cx="10.2" cy="12.5" r="1.5" fill="#d97706"/>
+    </svg>`;
+  }
+
+  function applyCustomCursor(t) {
+    const existing = document.getElementById('meetmate-custom-cursor');
+    const styleEl = document.getElementById('meetmate-custom-cursor-style');
+    if (!t || !t.cursorEnabled) {
+      if (existing) existing.remove();
+      if (styleEl) styleEl.remove();
+      STATE._cursorEnabled = false;
+      return;
+    }
+
+    STATE._cursorEnabled = true;
+    const preset = t.cursorStyle || 'chip';
+    const sz = Math.max(16, Math.min(64, Number(t.cursorSize) || 28));
+    const centered = preset === 'dot' || preset === 'crosshair';
+    const hideNative = t.cursorHideNative !== false;
+
+    let el = existing;
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'meetmate-custom-cursor';
+      el.setAttribute('aria-hidden', 'true');
+      document.documentElement.appendChild(el);
+    }
+    el.style.cssText = [
+      'position:fixed',
+      'left:0',
+      'top:0',
+      `width:${sz}px`,
+      `height:${sz}px`,
+      'pointer-events:none',
+      'user-select:none',
+      '-webkit-user-select:none',
+      'z-index:2147483647',
+      'will-change:transform,opacity',
+      'opacity:0',
+      'transition:opacity 0.12s ease',
+      'filter:drop-shadow(0 0 6px rgba(34,211,238,0.45))',
+      'transform:translate3d(-999px,-999px,0)'
+    ].join(';');
+
+    const remoteUrl = (t.cursorUrl && /^https:\/\//i.test(t.cursorUrl)) ? t.cursorUrl.trim() : '';
+    const renderKey = `${preset}:${Boolean(t.cursorHasCustom)}:${STATE._cursorObjectUrl || ''}:${remoteUrl}`;
+    if (el.dataset.renderKey !== renderKey) {
+      el.dataset.renderKey = renderKey;
+      if (preset === 'custom' && remoteUrl) {
+        el.innerHTML = '';
+        const img = document.createElement('img');
+        img.referrerPolicy = 'no-referrer';
+        img.decoding = 'async';
+        img.src = remoteUrl;
+        img.alt = '';
+        img.style.cssText = 'width:100%;height:100%;object-fit:contain;display:block;pointer-events:none;';
+        el.appendChild(img);
+      } else if (preset === 'custom' && t.cursorHasCustom) {
+        if (STATE._cursorObjectUrl) {
+          el.innerHTML = '';
+          const img = document.createElement('img');
+          img.src = STATE._cursorObjectUrl;
+          img.alt = '';
+          img.style.cssText = 'width:100%;height:100%;object-fit:contain;display:block;pointer-events:none;';
+          el.appendChild(img);
+        } else if (!STATE._cursorLoading) {
+          STATE._cursorLoading = true;
+          cursorDbGet().then(rec => {
+            STATE._cursorLoading = false;
+            if (!rec || !rec.blob) return;
+            if (STATE._cursorObjectUrl) {
+              try { URL.revokeObjectURL(STATE._cursorObjectUrl); } catch (_) {}
+            }
+            STATE._cursorObjectUrl = URL.createObjectURL(rec.blob);
+            applyCustomCursor(loadUiTheme());
+          }).catch(() => { STATE._cursorLoading = false; });
+        }
+      } else {
+        el.innerHTML = getBuiltinCursorMarkup(preset === 'custom' ? 'chip' : preset);
+      }
+    }
+
+    const updateHideNativeStyle = show => {
+      let st = document.getElementById('meetmate-custom-cursor-style');
+      if (show && hideNative) {
+        if (!st) {
+          st = document.createElement('style');
+          st.id = 'meetmate-custom-cursor-style';
+          document.head.appendChild(st);
+        }
+        st.textContent = 'html, body, body * { cursor: none !important; }';
+      } else if (st) {
+        st.remove();
+      }
+    };
+
+    STATE._cursorMeta = { sz, centered, updateHideNativeStyle };
+
+    if (!window.__mmCustomCursorBound) {
+      window.__mmCustomCursorBound = true;
+      let lastX = -999;
+      let lastY = -999;
+      let pressed = false;
+
+      const drawPos = () => {
+        const node = document.getElementById('meetmate-custom-cursor');
+        const meta = STATE._cursorMeta;
+        if (!node || !meta || !STATE._cursorEnabled || !STATE._cursorIsMouse) {
+          if (node) node.style.opacity = '0';
+          if (meta) meta.updateHideNativeStyle(false);
+          return;
+        }
+        const ox = meta.centered ? meta.sz / 2 : 2;
+        const oy = meta.centered ? meta.sz / 2 : 2;
+        const sc = pressed ? 0.84 : 1;
+        node.style.opacity = '1';
+        node.style.transform = `translate3d(${lastX - ox}px, ${lastY - oy}px, 0) scale(${sc})`;
+        meta.updateHideNativeStyle(true);
+      };
+
+      window.addEventListener('pointermove', e => {
+        if (!STATE._cursorEnabled) return;
+        if (e.pointerType === 'touch') {
+          STATE._cursorIsMouse = false;
+          drawPos();
+          return;
+        }
+        STATE._cursorIsMouse = true;
+        lastX = e.clientX;
+        lastY = e.clientY;
+        drawPos();
+      }, { passive: true, capture: true });
+
+      window.addEventListener('pointerdown', e => {
+        if (!STATE._cursorEnabled) return;
+        if (e.pointerType === 'touch') {
+          STATE._cursorIsMouse = false;
+          drawPos();
+          return;
+        }
+        STATE._cursorIsMouse = true;
+        pressed = true;
+        lastX = e.clientX;
+        lastY = e.clientY;
+        drawPos();
+      }, { passive: true, capture: true });
+
+      window.addEventListener('pointerup', () => {
+        pressed = false;
+        drawPos();
+      }, { passive: true, capture: true });
+
+      window.addEventListener('touchstart', () => {
+        STATE._cursorIsMouse = false;
+        drawPos();
+      }, { passive: true, capture: true });
+
+      document.addEventListener('mouseleave', () => {
+        const node = document.getElementById('meetmate-custom-cursor');
+        if (node) node.style.opacity = '0';
+      });
+      window.addEventListener('blur', () => {
+        const node = document.getElementById('meetmate-custom-cursor');
+        if (node) node.style.opacity = '0';
+      });
+    }
+
+    if (STATE._cursorIsMouse) updateHideNativeStyle(true);
+    else updateHideNativeStyle(false);
   }
 
   function applyUiTheme(theme = loadUiTheme()) {
     try { applyCornerSticker(theme); } catch (_) {}
+    try { applyCustomCursor(theme); } catch (_) {}
     const scale = Math.max(65, Math.min(135, Number(theme.scale) || 100)) / 100;
     const op = Math.max(25, Math.min(100, Number(theme.opacity) || 90)) / 100;
     const br = Math.max(40, Math.min(130, Number(theme.brightness) || 100)) / 100;
