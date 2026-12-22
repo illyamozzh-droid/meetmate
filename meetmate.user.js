@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      2.4.0
+// @version      2.4.1
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -1207,41 +1207,81 @@
         bgReset.className = 'quick-btn';
         bgReset.textContent = '↺ Скинути стиль';
         bgReset.addEventListener('click', () => {
+          stickerDbClear().catch(() => {});
+          if (STATE._stickerObjectUrl) {
+            try { URL.revokeObjectURL(STATE._stickerObjectUrl); } catch (_) {}
+            STATE._stickerObjectUrl = '';
+          }
+          STATE._stickerMediaKind = '';
+          STATE._stickerLoaded = false;
           saveUiTheme({ ...DEFAULT_UI_THEME });
         });
         bgRow.append(bgLbl, bgReset);
 
         const stSep = document.createElement('div');
-        stSep.textContent = '📌 Міні-стікер (.png / .jpg — крізь нього проходять кліки)';
+        stSep.textContent = '📌 Міні-стікер (.png/.jpg/.gif/.mp4/.webm — кліки крізь нього)';
         stSep.style.cssText = 'margin-top:6px;padding-top:8px;border-top:1px solid rgba(255,255,255,0.12);font-size:11.5px;font-weight:700;color:#93c5fd;';
 
         const stRow = document.createElement('div');
         stRow.style.cssText = 'display:flex;gap:6px;align-items:center;';
         const stLbl = document.createElement('label');
-        stLbl.textContent = '📎 Додати PNG/JPG';
+        stLbl.textContent = '📎 PNG / GIF / MP4 / WebM';
         stLbl.style.cssText = 'flex:1;text-align:center;border:1px solid rgba(56,189,248,0.35);background:rgba(56,189,248,0.12);padding:6px;border-radius:8px;cursor:pointer;font-weight:700;';
         const stInp = document.createElement('input');
-        stInp.type = 'file'; stInp.accept = 'image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp'; stInp.style.display = 'none';
-        stInp.addEventListener('change', ev => {
+        stInp.type = 'file';
+        stInp.accept = 'image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm,.png,.jpg,.jpeg,.webp,.gif,.mp4,.webm';
+        stInp.style.display = 'none';
+        stInp.addEventListener('change', async ev => {
           const file = ev.target.files && ev.target.files[0];
+          ev.target.value = '';
           if (!file) return;
-          const isPngLike = /png|webp/i.test(file.type || file.name || '');
-          const reader = new FileReader();
-          reader.onload = () => {
-            const img = new Image();
-            img.onload = () => {
-              const maxSide = 480;
-              const ratio = Math.min(1, maxSide / Math.max(img.width, img.height));
-              const c = document.createElement('canvas');
-              c.width = Math.max(1, Math.round(img.width * ratio));
-              c.height = Math.max(1, Math.round(img.height * ratio));
-              c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-              const dataUrl = isPngLike ? c.toDataURL('image/png') : c.toDataURL('image/jpeg', 0.82);
-              saveUiTheme({ stickerImg: dataUrl });
+          if (file.size > 20 * 1024 * 1024) {
+            alert('Файл завеликий (макс. 20 МБ). Обріжте відео або стисніть GIF.');
+            return;
+          }
+          const meta = `${file.type || ''} ${file.name || ''}`.toLowerCase();
+          const isVideo = /^video\/|\.(mp4|webm|mov)(\s|$)/.test(meta);
+          const isAnimatedRaw = /gif|webp/.test(meta);
+          try {
+            if (isVideo || isAnimatedRaw) {
+              const kind = isVideo ? 'video' : 'image';
+              await stickerDbPut(file, kind, file.type || (isVideo ? 'video/mp4' : 'image/gif'));
+              if (STATE._stickerObjectUrl) {
+                try { URL.revokeObjectURL(STATE._stickerObjectUrl); } catch (_) {}
+              }
+              STATE._stickerObjectUrl = URL.createObjectURL(file);
+              STATE._stickerMediaKind = kind;
+              STATE._stickerLoaded = true;
+              saveUiTheme({ stickerImg: '', stickerKind: kind });
+              return;
+            }
+            const isPng = /png/.test(meta);
+            const reader = new FileReader();
+            reader.onload = () => {
+              const img = new Image();
+              img.onload = () => {
+                const maxSide = 480;
+                const ratio = Math.min(1, maxSide / Math.max(img.width, img.height));
+                const c = document.createElement('canvas');
+                c.width = Math.max(1, Math.round(img.width * ratio));
+                c.height = Math.max(1, Math.round(img.height * ratio));
+                c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+                const dataUrl = isPng ? c.toDataURL('image/png') : c.toDataURL('image/jpeg', 0.82);
+                stickerDbClear().catch(() => {});
+                if (STATE._stickerObjectUrl) {
+                  try { URL.revokeObjectURL(STATE._stickerObjectUrl); } catch (_) {}
+                  STATE._stickerObjectUrl = '';
+                }
+                STATE._stickerMediaKind = '';
+                STATE._stickerLoaded = false;
+                saveUiTheme({ stickerImg: dataUrl, stickerKind: '' });
+              };
+              img.src = String(reader.result || '');
             };
-            img.src = String(reader.result || '');
-          };
-          reader.readAsDataURL(file);
+            reader.readAsDataURL(file);
+          } catch (err) {
+            alert('Не вдалося зберегти стікер: ' + ((err && err.message) || err));
+          }
         });
         stLbl.appendChild(stInp);
 
@@ -1249,7 +1289,16 @@
         stClear.type = 'button';
         stClear.className = 'quick-btn';
         stClear.textContent = '✕ Прибрати';
-        stClear.addEventListener('click', () => saveUiTheme({ stickerImg: '' }));
+        stClear.addEventListener('click', () => {
+          stickerDbClear().catch(() => {});
+          if (STATE._stickerObjectUrl) {
+            try { URL.revokeObjectURL(STATE._stickerObjectUrl); } catch (_) {}
+            STATE._stickerObjectUrl = '';
+          }
+          STATE._stickerMediaKind = '';
+          STATE._stickerLoaded = false;
+          saveUiTheme({ stickerImg: '', stickerKind: '' });
+        });
         stRow.append(stLbl, stClear);
 
         const sStSize = makeSlider('Розмір стікера', 40, 420, cur.stickerSize, 'px', v => saveUiTheme({ stickerSize: v }));
@@ -4563,6 +4612,7 @@
     panelPos: null,
     hudPos: null,
     stickerImg: '',
+    stickerKind: '',
     stickerSize: 120,
     stickerOpacity: 85,
     stickerX: 2,
@@ -4699,26 +4749,121 @@
     return results.sort((a, b) => (a.day - b.day) || a.start.localeCompare(b.start));
   }
 
+  function openStickerDb() {
+    return new Promise((resolve, reject) => {
+      if (typeof indexedDB === 'undefined') return reject(new Error('IndexedDB unavailable'));
+      const req = indexedDB.open('meetmate_media_db', 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains('kv')) db.createObjectStore('kv');
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error || new Error('IndexedDB open error'));
+    });
+  }
+
+  async function stickerDbPut(blob, kind, mime) {
+    const db = await openStickerDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction('kv', 'readwrite');
+      tx.objectStore('kv').put({ blob, kind, mime, updatedAt: Date.now() }, 'corner_sticker');
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => reject(tx.error || new Error('IndexedDB write error'));
+    });
+  }
+
+  async function stickerDbGet() {
+    const db = await openStickerDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction('kv', 'readonly');
+      const req = tx.objectStore('kv').get('corner_sticker');
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => reject(req.error || new Error('IndexedDB read error'));
+    });
+  }
+
+  async function stickerDbClear() {
+    const db = await openStickerDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction('kv', 'readwrite');
+      tx.objectStore('kv').delete('corner_sticker');
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => reject(tx.error || new Error('IndexedDB delete error'));
+    });
+  }
+
   function applyCornerSticker(t) {
     const existing = document.getElementById('meetmate-corner-sticker');
-    if (!t || !t.stickerImg) {
+    const hasIdbMedia = Boolean(t && t.stickerKind);
+    const hasLegacyImg = Boolean(t && t.stickerImg);
+    if (!t || (!hasIdbMedia && !hasLegacyImg)) {
       if (existing) existing.remove();
       return;
     }
-    let img = existing;
-    if (!img) {
-      img = document.createElement('img');
-      img.id = 'meetmate-corner-sticker';
-      img.alt = '';
-      img.setAttribute('aria-hidden', 'true');
-      document.body.appendChild(img);
+
+    let mediaUrl = hasLegacyImg ? t.stickerImg : '';
+    let mediaKind = hasLegacyImg ? 'image' : (t.stickerKind === 'video' ? 'video' : 'image');
+
+    if (hasIdbMedia) {
+      if (STATE._stickerObjectUrl && STATE._stickerMediaKind === mediaKind) {
+        mediaUrl = STATE._stickerObjectUrl;
+      } else {
+        if (!STATE._stickerLoading) {
+          STATE._stickerLoading = true;
+          stickerDbGet().then(rec => {
+            STATE._stickerLoading = false;
+            if (!rec || !rec.blob) return;
+            if (STATE._stickerObjectUrl) {
+              try { URL.revokeObjectURL(STATE._stickerObjectUrl); } catch (_) {}
+            }
+            STATE._stickerObjectUrl = URL.createObjectURL(rec.blob);
+            STATE._stickerMediaKind = rec.kind === 'video' ? 'video' : 'image';
+            STATE._stickerLoaded = true;
+            applyCornerSticker(loadUiTheme());
+          }).catch(() => { STATE._stickerLoading = false; });
+        }
+        return;
+      }
     }
-    if (img.src !== t.stickerImg) img.src = t.stickerImg;
+
+    const wantTag = mediaKind === 'video' ? 'VIDEO' : 'IMG';
+    let el = existing;
+    if (el && el.tagName !== wantTag) {
+      el.remove();
+      el = null;
+    }
+    if (!el) {
+      el = document.createElement(wantTag === 'VIDEO' ? 'video' : 'img');
+      el.id = 'meetmate-corner-sticker';
+      el.setAttribute('aria-hidden', 'true');
+      if (wantTag === 'VIDEO') {
+        el.muted = true;
+        el.defaultMuted = true;
+        el.loop = true;
+        el.autoplay = true;
+        el.playsInline = true;
+        el.disablePictureInPicture = true;
+        el.setAttribute('muted', '');
+        el.setAttribute('loop', '');
+        el.setAttribute('autoplay', '');
+        el.setAttribute('playsinline', '');
+      } else {
+        el.alt = '';
+      }
+      document.body.appendChild(el);
+    }
+    if (el.src !== mediaUrl) {
+      el.src = mediaUrl;
+      if (wantTag === 'VIDEO') el.play().catch(() => {});
+    } else if (wantTag === 'VIDEO' && el.paused) {
+      el.play().catch(() => {});
+    }
+
     const sz = Math.max(40, Math.min(420, Number(t.stickerSize) || 120));
     const op = Math.max(10, Math.min(100, Number(t.stickerOpacity) || 85)) / 100;
     const x = Math.max(0, Math.min(100, Number.isFinite(Number(t.stickerX)) ? Number(t.stickerX) : 2));
     const y = Math.max(0, Math.min(100, Number.isFinite(Number(t.stickerY)) ? Number(t.stickerY) : 2));
-    img.style.cssText = [
+    el.style.cssText = [
       'position:fixed',
       `left:${x}%`,
       `top:${y}%`,
@@ -4734,7 +4879,8 @@
       '-webkit-user-select:none',
       '-webkit-user-drag:none',
       'border-radius:8px',
-      'object-fit:contain'
+      'object-fit:contain',
+      'background:transparent'
     ].join(';');
   }
 
