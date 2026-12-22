@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      3.4.1
+// @version      3.4.2
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -6933,16 +6933,21 @@
 
     let target = findCaptionsButton();
     if (IS_ZOOM && !target) {
-      const moreBtn = [...document.querySelectorAll('button,[role="button"]')].find(b => {
+      const zRoot = document.querySelector('#wc-footer, .footer__btns-container') || document;
+      const moreBtn = [...zRoot.querySelectorAll('button,[role="button"]')].find(b => {
         if (b.disabled || b.closest('#meet-ua-helper-host')) return false;
         const lbl = normalizeText(`${b.getAttribute('aria-label') || ''} ${b.getAttribute('title') || ''} ${b.innerText || ''}`).toLocaleLowerCase('uk-UA');
-        return /^(more|подробнее|більше|ещё|еще|more meeting controls)\b/i.test(lbl);
+        return /(?<!\p{L})(more|подробнее|більше|ещё|еще|more meeting controls)(?!\p{L})/iu.test(lbl);
       });
       if (moreBtn && NOW() - (STATE._lastZoomMoreTryAt || 0) > 8000) {
         STATE._lastZoomMoreTryAt = NOW();
         moreBtn.click();
-        await SLEEP(350);
-        target = findCaptionsButton();
+        await SLEEP(450);
+        target = findCaptionsButton() || [...document.querySelectorAll('[role="menuitem"], [role="option"], .dropdown-menu button, .dropdown-menu a, .more-button__dropdown-menu button, .more-button__dropdown-menu a, li[role="menuitem"]')].find(el => {
+          if (el.closest('#meet-ua-helper-host')) return false;
+          const lbl = normalizeText(`${el.getAttribute('aria-label') || ''} ${el.innerText || el.textContent || ''}`).toLocaleLowerCase('uk-UA');
+          return /(show captions|captions|closed caption|live transcript|субтитр|транскрипт)/i.test(lbl) && !/(hide|сховати|скрыть|settings|налаштуван|настройк|computer audio|звук комп)/i.test(lbl);
+        }) || null;
       }
     }
     if (target && (target.getAttribute('aria-pressed') === 'true' || target.getAttribute('aria-checked') === 'true')) {
@@ -7816,18 +7821,28 @@
     }) || null;
   }
 
-  const ARROW_OR_SETTINGS_RE = /(налаштування|настройки|параметри|параметры|settings|options|menu|меню|додатков|дополнительн|more|arrow|chevron|caret|dropdown|popup|select a|вибрати|выбрать|audio options|video options|фон|background|ефект|effect)/i;
+  const ARROW_OR_SETTINGS_RE = /(налаштування|настройки|параметри|параметры|settings|options|menu|меню|додатков|дополнительн|more|arrow|chevron|caret|dropdown|popup|select a|вибрати|выбрать|audio options|video options|фон|background|ефект|effect|компьютер|комп'ютер|computer|expand|open audio|open video)/i;
+
+  function isRealZoomToggleButton(b) {
+    if (!b || b.disabled || b.closest('#meet-ua-helper-host')) return false;
+    if (b.closest('[role="menu"], .dropdown-menu, .zmu-paper, .footer-button__menu, [class*="dropdown"], [class*="popover"]')) return false;
+    if (b.getAttribute('aria-haspopup') === 'true' || b.getAttribute('aria-haspopup') === 'menu' || b.hasAttribute('aria-expanded')) return false;
+    const cls = String(b.className || '').toLowerCase();
+    if (/more|arrow|caret|chevron|menu|drop|expand|opt|setting/.test(cls)) return false;
+    const lbl = `${b.getAttribute('aria-label') || ''} ${b.getAttribute('title') || ''} ${b.innerText || ''}`;
+    if (ARROW_OR_SETTINGS_RE.test(lbl)) return false;
+    const rect = b.getBoundingClientRect ? b.getBoundingClientRect() : null;
+    if (rect && rect.width > 0 && rect.width < 38) return false; // skip tiny ^ chevron arrow button!
+    return true;
+  }
 
   function findMicControlButton() {
     if (IS_ZOOM) {
-      const candidates = [...document.querySelectorAll('button.join-audio-container__btn, button[aria-label*="mute my microphone" i], button[aria-label*="unmute my microphone" i], button[aria-label*="выключить звук" i], button[aria-label*="включить звук" i], button[aria-label*="вимкнути звук" i], button[aria-label*="увімкнути звук" i]')];
-      const zMic = candidates.find(b => {
-        if (!b || b.disabled || b.closest('#meet-ua-helper-host')) return false;
-        if (b.getAttribute('aria-haspopup') === 'true' || b.getAttribute('aria-haspopup') === 'menu') return false;
-        const lbl = `${b.getAttribute('aria-label') || ''} ${b.getAttribute('title') || ''} ${b.className || ''}`;
-        return !ARROW_OR_SETTINGS_RE.test(lbl);
-      });
+      const zRoot = document.querySelector('#wc-footer, .footer__btns-container') || document;
+      const candidates = [...zRoot.querySelectorAll('button.join-audio-container__btn, button[aria-label*="mute my microphone" i], button[aria-label*="unmute my microphone" i], button[aria-label*="выключить звук" i], button[aria-label*="включить звук" i], button[aria-label*="вимкнути звук" i], button[aria-label*="увімкнути звук" i]')];
+      const zMic = candidates.find(isRealZoomToggleButton);
       if (zMic) return zMic;
+      return null;
     }
     return findControlButton(
       /(turn on microphone|turn off microphone|увімкнути мікрофон|вимкнути мікрофон|включить микрофон|выключить микрофон|отключить микрофон|mute microphone|unmute microphone)/i,
@@ -7837,14 +7852,11 @@
 
   function findCameraControlButton() {
     if (IS_ZOOM) {
-      const candidates = [...document.querySelectorAll('button.send-video-container__btn, button[aria-label*="start my video" i], button[aria-label*="stop my video" i], button[aria-label*="остановить видео" i], button[aria-label*="включить видео" i], button[aria-label*="зупинити відео" i], button[aria-label*="увімкнути відео" i]')];
-      const zCam = candidates.find(b => {
-        if (!b || b.disabled || b.closest('#meet-ua-helper-host')) return false;
-        if (b.getAttribute('aria-haspopup') === 'true' || b.getAttribute('aria-haspopup') === 'menu') return false;
-        const lbl = `${b.getAttribute('aria-label') || ''} ${b.getAttribute('title') || ''} ${b.className || ''}`;
-        return !ARROW_OR_SETTINGS_RE.test(lbl);
-      });
+      const zRoot = document.querySelector('#wc-footer, .footer__btns-container') || document;
+      const candidates = [...zRoot.querySelectorAll('button.send-video-container__btn, button[aria-label*="start my video" i], button[aria-label*="stop my video" i], button[aria-label*="остановить видео" i], button[aria-label*="включить видео" i], button[aria-label*="зупинити відео" i], button[aria-label*="увімкнути відео" i]')];
+      const zCam = candidates.find(isRealZoomToggleButton);
       if (zCam) return zCam;
+      return null;
     }
     return findControlButton(
       /(turn on camera|turn off camera|увімкнути камеру|вимкнути камеру|включить камеру|выключить камеру|отключить камеру|turn on video|turn off video)/i,
