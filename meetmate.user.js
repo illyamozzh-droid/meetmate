@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      3.5.0
+// @version      3.5.2
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -51,13 +51,11 @@
     NAME_TRIGGERS: [],
 
     KEYWORD_TRIGGERS: [
-      'тест*', 'тестик*', 'тестуван*', 'самостійн*', 'самостоятельн*', 'с/р',
-      'контрольн*', 'к/р', 'лабораторн*', 'лабораторк*', 'практичн*',
-      'перевірн*', 'тематичн*', 'підсумков*', 'залік*', 'диктант*',
-      'діагностичн*', 'опитування', 'перевірочн*',
-      'перекличк*', 'хто тут', 'хто є', 'хто присутн*', 'на місці',
-      'на оцінку', 'всеосвіт*', 'класрум*', 'classroom',
-      'домашнє завдання', 'домашню роботу',
+      'тест*', 'тестуван*', 'самостійн*', 'самостоятельн*', 'с/р',
+      'контрольн*', 'к/р', 'лабораторн*', 'лабораторк*',
+      'підсумков*', 'залік*', 'диктант*', 'діагностичн*', 'перевірочн*',
+      'перекличк*', 'хто присутн*', 'на оцінку',
+      'всеосвіт*', 'класрум*', 'classroom',
       'відкрийте тест', 'починаємо тест', 'пишемо контрольну', 'пишемо самостійну'
     ],
 
@@ -6801,25 +6799,30 @@
         if (_d) { _d.textContent = ''; _d.style.display = 'none'; }
       }
 
-      const fastSourcePromise = claimedPreparedReply
-        ? Promise.resolve(claimedPreparedReply)
-        : (claimedPreparedPromise
-            ? claimedPreparedPromise.then(pre => pre || askGemini(fastPrompt, screenFrame, {
-                thinkingLevel: 'low',
-                maxOutputTokens: 240,
-                timeout: 9000
-              }))
-            : askGemini(fastPrompt, screenFrame, {
+      const canUsePrepared = !screenFrame && (claimedPreparedReply || claimedPreparedPromise);
+      const fastSourcePromise = canUsePrepared
+        ? (claimedPreparedReply
+            ? Promise.resolve(claimedPreparedReply)
+            : claimedPreparedPromise.then(pre => pre || askGemini(fastPrompt, null, {
                 thinkingLevel: 'low',
                 maxOutputTokens: 220,
-                timeout: 8500
-              }));
+                timeout: 8000
+              })))
+        : askGemini(fastPrompt, screenFrame, {
+            thinkingLevel: 'low',
+            maxOutputTokens: 240,
+            timeout: 11000
+          });
 
       const fastTask = fastSourcePromise.then(async reply => {
         if (!reply || NOW() - eventTimestamp > 45000) return;
+        if (screenFrame && /беззмістовн|немає конкретного питання|не зрозумів питання/i.test(reply)) {
+          // retry once with full vision instruction? keep warning clear
+          showQuickHud({ fastText: '⏳ Аналізую тест на екрані…', sourceLabel: '📸 Екран' });
+        }
         const cleanReply = reply.slice(0, CONFIG.AI_REPLY_MAX_CHARS);
         const _aiTag = formatAiDebugTag();
-        showQuickHud({ fastText: cleanReadableText(cleanReply), sourceLabel: _aiTag || (screenFrame ? 'Екран + субтитри' : 'Субтитри') });
+        showQuickHud({ fastText: cleanReadableText(cleanReply), sourceLabel: screenFrame ? (`📸 Екран` + (_aiTag ? ` · ${_aiTag}` : '')) : (_aiTag || 'Субтитри') });
         if (CONFIG.SEND_AI_REPLY_TO_TELEGRAM) {
           const prettyReply = cleanReadableText(cleanReply);
           STATE.replyDraftSeq = (STATE.replyDraftSeq || 0) + 1;
