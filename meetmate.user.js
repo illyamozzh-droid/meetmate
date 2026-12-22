@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      2.6.0
+// @version      2.6.1
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -1193,7 +1193,9 @@
       b.type = 'button';
       b.className = 'quick-btn';
       b.style.cssText = `flex:1;min-width:54px;padding:4px 6px;font-size:11px;display:flex;align-items:center;justify-content:center;gap:4px;`;
-      b.innerHTML = `<span style="width:9px;height:9px;border-radius:50%;background:${col};display:inline-block;"></span>${name}`;
+      const dot = document.createElement('span');
+      dot.style.cssText = `width:9px;height:9px;border-radius:50%;background:${col};display:inline-block;flex-shrink:0;`;
+      b.append(dot, document.createTextNode(name));
       b.addEventListener('click', () => {
         syncAccBtns(col);
         saveUiTheme({ accentColor: col });
@@ -5454,31 +5456,47 @@
     });
   }
 
-  function getBuiltinCursorMarkup(styleName) {
+  function createBuiltinCursorSvg(styleName) {
+    const NS = 'http://www.w3.org/2000/svg';
+    const mk = (tag, attrs = {}) => {
+      const n = document.createElementNS(NS, tag);
+      for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, String(v));
+      return n;
+    };
+    const svg = mk('svg', { width: '100%', height: '100%', style: 'display:block;overflow:visible;' });
     if (styleName === 'dot') {
-      return `<svg viewBox="0 0 32 32" width="100%" height="100%" style="display:block;overflow:visible;">
-        <circle cx="16" cy="16" r="10" fill="none" stroke="#38bdf8" stroke-width="2" opacity="0.85"/>
-        <circle cx="16" cy="16" r="3.5" fill="#22d3ee"/>
-      </svg>`;
+      svg.setAttribute('viewBox', '0 0 32 32');
+      svg.append(
+        mk('circle', { cx: 16, cy: 16, r: 10, fill: 'none', stroke: '#38bdf8', 'stroke-width': 2, opacity: 0.85 }),
+        mk('circle', { cx: 16, cy: 16, r: 3.5, fill: '#22d3ee' })
+      );
+      return svg;
     }
     if (styleName === 'crosshair') {
-      return `<svg viewBox="0 0 32 32" width="100%" height="100%" style="display:block;overflow:visible;">
-        <path d="M16 3v9M16 20v9M3 16h9M20 16h9" stroke="#22d3ee" stroke-width="2.2" stroke-linecap="round"/>
-        <circle cx="16" cy="16" r="2.2" fill="#f8fafc"/>
-      </svg>`;
+      svg.setAttribute('viewBox', '0 0 32 32');
+      svg.append(
+        mk('path', { d: 'M16 3v9M16 20v9M3 16h9M20 16h9', stroke: '#22d3ee', 'stroke-width': 2.2, 'stroke-linecap': 'round' }),
+        mk('circle', { cx: 16, cy: 16, r: 2.2, fill: '#f8fafc' })
+      );
+      return svg;
     }
     if (styleName === 'pixel') {
-      return `<svg viewBox="0 0 16 16" width="100%" height="100%" shape-rendering="crispEdges" style="display:block;">
-        <path d="M1 1h2v1h1v1h1v1h1v1h1v1h1v1h1v1h1v1h1v1H7v1H6v1H5v1H4v1H2v-2H1V1z" fill="#0f172a"/>
-        <path d="M2 2h1v1h1v1h1v1h1v1h1v1h1v1h1v1H6v1H5v1H4v1H3v-1H2V2z" fill="#22d3ee"/>
-        <rect x="2" y="2" width="1" height="8" fill="#a5f3fc"/>
-      </svg>`;
+      svg.setAttribute('viewBox', '0 0 16 16');
+      svg.setAttribute('shape-rendering', 'crispEdges');
+      svg.append(
+        mk('path', { d: 'M1 1h2v1h1v1h1v1h1v1h1v1h1v1h1v1h1v1h1v1H7v1H6v1H5v1H4v1H2v-2H1V1z', fill: '#0f172a' }),
+        mk('path', { d: 'M2 2h1v1h1v1h1v1h1v1h1v1h1v1h1v1H6v1H5v1H4v1H3v-1H2V2z', fill: '#22d3ee' }),
+        mk('rect', { x: 2, y: 2, width: 1, height: 8, fill: '#a5f3fc' })
+      );
+      return svg;
     }
-    return `<svg viewBox="0 0 28 28" width="100%" height="100%" style="display:block;overflow:visible;">
-      <path d="M3 2L22 13L13.5 15.2L10.2 24L3 2Z" fill="#0f172a" stroke="#22d3ee" stroke-width="2" stroke-linejoin="round"/>
-      <path d="M6.5 6.8L16.5 12.6L11.8 13.8L9.9 18.8L6.5 6.8Z" fill="#0ea5e9" opacity="0.9"/>
-      <circle cx="10.2" cy="12.5" r="1.5" fill="#d97706"/>
-    </svg>`;
+    svg.setAttribute('viewBox', '0 0 28 28');
+    svg.append(
+      mk('path', { d: 'M3 2L22 13L13.5 15.2L10.2 24L3 2Z', fill: '#0f172a', stroke: '#22d3ee', 'stroke-width': 2, 'stroke-linejoin': 'round' }),
+      mk('path', { d: 'M6.5 6.8L16.5 12.6L11.8 13.8L9.9 18.8L6.5 6.8Z', fill: '#0ea5e9', opacity: 0.9 }),
+      mk('circle', { cx: 10.2, cy: 12.5, r: 1.5, fill: '#d97706' })
+    );
+    return svg;
   }
 
   function applyCustomCursor(t) {
@@ -5526,7 +5544,7 @@
     if (el.dataset.renderKey !== renderKey) {
       el.dataset.renderKey = renderKey;
       if (preset === 'custom' && remoteUrl) {
-        el.innerHTML = '';
+        el.replaceChildren();
         const img = document.createElement('img');
         img.referrerPolicy = 'no-referrer';
         img.decoding = 'async';
@@ -5536,7 +5554,7 @@
         el.appendChild(img);
       } else if (preset === 'custom' && t.cursorHasCustom) {
         if (STATE._cursorObjectUrl) {
-          el.innerHTML = '';
+          el.replaceChildren();
           const img = document.createElement('img');
           img.src = STATE._cursorObjectUrl;
           img.alt = '';
@@ -5555,7 +5573,7 @@
           }).catch(() => { STATE._cursorLoading = false; });
         }
       } else {
-        el.innerHTML = getBuiltinCursorMarkup(preset === 'custom' ? 'chip' : preset);
+        el.replaceChildren(createBuiltinCursorSvg(preset === 'custom' ? 'chip' : preset));
       }
     }
 
