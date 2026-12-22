@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      2.7.0
+// @version      2.8.0
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -1346,7 +1346,7 @@
         b.style.background = on ? 'rgba(56,189,248,0.22)' : 'rgba(255,255,255,0.05)';
       });
     };
-    [['default', 'Стандарт'], ['mono', 'Моно'], ['rounded', 'М’який'], ['compact', 'Компакт']].forEach(([k, lbl]) => {
+    [['default', 'Стандарт'], ['mono', 'Моно'], ['rounded', 'М’який'], ['compact', 'Компакт'], ['custom', 'Свій']].forEach(([k, lbl]) => {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = 'quick-btn';
@@ -1360,6 +1360,48 @@
       fontRow.appendChild(b);
     });
     syncFontBtns(curInitTheme.fontFamilyPreset || 'default');
+    const fontFileRow = document.createElement('div');
+    fontFileRow.style.cssText = 'display:flex;gap:6px;align-items:center;';
+    const fontFileLbl = document.createElement('label');
+    fontFileLbl.textContent = curInitTheme.customFontName ? `🔤 ${curInitTheme.customFontName.slice(0, 24)}` : '🔤 Завантажити шрифт (.ttf/.otf/.woff2)';
+    fontFileLbl.style.cssText = 'flex:1;text-align:center;border:1px solid rgba(56,189,248,0.35);background:rgba(56,189,248,0.12);padding:5px;border-radius:8px;cursor:pointer;font-weight:700;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+    const fontFileInp = document.createElement('input');
+    fontFileInp.type = 'file';
+    fontFileInp.accept = '.ttf,.otf,.woff,.woff2,font/ttf,font/otf,font/woff,font/woff2';
+    fontFileInp.style.display = 'none';
+    fontFileInp.addEventListener('change', async ev => {
+      const file = ev.target.files && ev.target.files[0];
+      ev.target.value = '';
+      if (!file) return;
+      if (file.size > 10 * 1024 * 1024) {
+        alert('Шрифт завеликий (макс. 10 МБ).');
+        return;
+      }
+      try {
+        const buf = await file.arrayBuffer();
+        await fontDbPut(buf, file.name);
+        await loadCustomFontFromBuffer(buf);
+        fontFileLbl.textContent = `🔤 ${file.name.slice(0, 24)}`;
+        syncFontBtns('custom');
+        saveUiTheme({ fontFamilyPreset: 'custom', customFontName: file.name });
+      } catch (err) {
+        alert('Не вдалося завантажити шрифт: ' + ((err && err.message) || err));
+      }
+    });
+    fontFileLbl.appendChild(fontFileInp);
+    const fontClearBtn = document.createElement('button');
+    fontClearBtn.type = 'button';
+    fontClearBtn.className = 'quick-btn';
+    fontClearBtn.textContent = '✕';
+    fontClearBtn.title = 'Видалити свій шрифт';
+    fontClearBtn.addEventListener('click', () => {
+      fontDbClear().catch(() => {});
+      fontFileLbl.textContent = '🔤 Завантажити шрифт (.ttf/.otf/.woff2)';
+      syncFontBtns('default');
+      saveUiTheme({ fontFamilyPreset: 'default', customFontName: '' });
+    });
+    fontFileRow.append(fontFileLbl, fontClearBtn);
+
     const accPicker = makeProColorPicker('Колір акценту інтерфейсу', curInitTheme.accentColor || '#38bdf8', hex => {
       saveUiTheme({ accentColor: hex });
     });
@@ -1521,7 +1563,7 @@
       proTitle,
       secLogic, pCooldown.el, pRollCd.el,
       secVad, pVad.el, pSil.el, pMax.el,
-      secStyle, pBlur.el, pRad.el, pBorder.el, pGlow.el, fontRow, accPicker.el,
+      secStyle, pBlur.el, pRad.el, pBorder.el, pGlow.el, fontRow, fontFileRow, accPicker.el,
       sndSep, sndRow, pSndVol.el,
       trSep, trEnableRow, trFxRow, pTrInt.el, pTrDur.el, pTrSize.el, trPicker.el,
       profSep, profRow,
@@ -1804,6 +1846,15 @@
         const tgCurHide = makeToggleSwitch('Ховати стандартну стрілку', cur.cursorHideNative !== false, on => {
           saveUiTheme({ cursorHideNative: on });
         });
+        const tgForceMouse = makeToggleSwitch('Завжди режим миші (фікс для планшета)', Boolean(cur.cursorForceMouse), on => {
+          STATE._cursorIsMouse = true;
+          saveUiTheme({ cursorForceMouse: on });
+        });
+        const curDbg = document.createElement('div');
+        curDbg.id = 'mm-cursor-dbg';
+        curDbg.style.cssText = 'font-size:10px;color:#64748b;font-family:monospace;';
+        curDbg.textContent = 'hover: очікування руху миші...';
+        STATE._cursorDbgEl = curDbg;
 
         const curStylesRow = document.createElement('div');
         curStylesRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:4px;';
@@ -1921,7 +1972,7 @@
           stSep,
           tgImg.el, stImgRow, sStSize, sStOp, sStX, sStY,
           tgAnim.el, stAnimRow, sAnSize, sAnOp, sAnX, sAnY,
-          curSep, tgCurEnable.el, curStylesRow, curFileRow, curUrlRow, tgCurHide.el, sCurSize
+          curSep, tgCurEnable.el, tgForceMouse.el, curStylesRow, curFileRow, curUrlRow, tgCurHide.el, sCurSize, curDbg
         );
         thDetails.append(thSummary, thBody);
         return thDetails;
@@ -5270,7 +5321,9 @@
     glowStrength: 35,
     fontFamilyPreset: 'default',
     cooldownSec: 12,
-    rollcallCooldownSec: 180
+    rollcallCooldownSec: 180,
+    customFontName: '',
+    cursorForceMouse: false
   };
   function loadUiTheme() {
     try {
@@ -5640,6 +5693,8 @@
     }
 
     STATE._cursorEnabled = true;
+    STATE._cursorForceMouse = Boolean(t.cursorForceMouse);
+    if (STATE._cursorForceMouse) STATE._cursorIsMouse = true;
     const preset = t.cursorStyle || 'chip';
     const sz = Math.max(16, Math.min(64, Number(t.cursorSize) || 28));
     const centered = preset === 'dot' || preset === 'crosshair';
@@ -5745,29 +5800,46 @@
         meta.updateHideNativeStyle(true);
       };
 
-      const onMouseMoveLike = (x, y) => {
+      const dbg = STATE._cursorDbg || (STATE._cursorDbg = { mv: 0, pm: 0, pr: 0, mo: 0, po: 0, ts: 0 });
+      const bumpDbg = key => {
+        dbg[key] = (dbg[key] || 0) + 1;
+        if (STATE._cursorDbgEl) {
+          STATE._cursorDbgEl.textContent = `mv:${dbg.mv} pm:${dbg.pm} pr:${dbg.pr} mo:${dbg.mo} po:${dbg.po} tc:${dbg.ts}`;
+        }
+      };
+      const onMouseMoveLike = (x, y, force = false) => {
         if (!STATE._cursorEnabled) return;
+        if (!force && !loadUiTheme().cursorForceMouse) {
+          // still show on hover
+        }
         STATE._cursorIsMouse = true;
         lastX = x;
         lastY = y;
         drawPos();
       };
 
-      window.addEventListener('mousemove', e => {
-        if (Date.now() - (STATE._lastTouchTs || 0) < 1200) return;
-        onMouseMoveLike(e.clientX, e.clientY);
-      }, { passive: true, capture: true });
+      const attachHover = (target, evName, key, checkTouch) => {
+        target.addEventListener(evName, e => {
+          bumpDbg(key);
+          const forceMouse = Boolean(STATE._cursorForceMouse);
+          if (checkTouch && !forceMouse && e.pointerType === 'touch') {
+            if (Date.now() - (STATE._lastTouchTs || 0) < 800) {
+              STATE._cursorIsMouse = false;
+              drawPos();
+              return;
+            }
+          }
+          if (typeof e.clientX === 'number' && typeof e.clientY === 'number') {
+            onMouseMoveLike(e.clientX, e.clientY, forceMouse);
+          }
+        }, { passive: true, capture: true });
+      };
 
-      window.addEventListener('pointermove', e => {
-        if (!STATE._cursorEnabled) return;
-        const recentTouch = Date.now() - (STATE._lastTouchTs || 0) < 1200;
-        if (e.pointerType === 'touch' && recentTouch) {
-          STATE._cursorIsMouse = false;
-          drawPos();
-          return;
-        }
-        onMouseMoveLike(e.clientX, e.clientY);
-      }, { passive: true, capture: true });
+      attachHover(document, 'mousemove', 'mv', false);
+      attachHover(document, 'pointermove', 'pm', true);
+      attachHover(document, 'pointerrawupdate', 'pr', true);
+      attachHover(document, 'mouseover', 'mo', false);
+      attachHover(document, 'pointerover', 'po', true);
 
       window.addEventListener('pointerdown', e => {
         if (!STATE._cursorEnabled) return;
@@ -5804,6 +5876,45 @@
 
     if (STATE._cursorIsMouse) updateHideNativeStyle(true);
     else updateHideNativeStyle(false);
+  }
+
+  async function fontDbPut(arrayBuffer, name) {
+    const db = await openStickerDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction('kv', 'readwrite');
+      tx.objectStore('kv').put({ buffer: arrayBuffer, name, updatedAt: Date.now() }, 'custom_font');
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => reject(tx.error || new Error('IndexedDB write error'));
+    });
+  }
+
+  async function fontDbGet() {
+    const db = await openStickerDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction('kv', 'readonly');
+      const req = tx.objectStore('kv').get('custom_font');
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => reject(req.error || new Error('IndexedDB read error'));
+    });
+  }
+
+  async function fontDbClear() {
+    const db = await openStickerDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction('kv', 'readwrite');
+      tx.objectStore('kv').delete('custom_font');
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => reject(tx.error || new Error('IndexedDB delete error'));
+    });
+  }
+
+  async function loadCustomFontFromBuffer(buf) {
+    if (typeof FontFace === 'undefined' || !buf) return false;
+    const face = new FontFace('MeetMateCustomFont', buf);
+    const loaded = await face.load();
+    document.fonts.add(loaded);
+    STATE._customFontLoaded = true;
+    return true;
   }
 
   function playAlertSound(forceType) {
@@ -5898,14 +6009,15 @@
     };
     if (!window.__mmCursorTrailBound) {
       window.__mmCursorTrailBound = true;
-      window.addEventListener('mousemove', e => {
-        if (Date.now() - (STATE._lastTouchTs || 0) < 1200) return;
-        spawnCursorTrail(e.clientX, e.clientY);
-      }, { passive: true, capture: true });
-      window.addEventListener('pointermove', e => {
-        if (e.pointerType === 'touch' && Date.now() - (STATE._lastTouchTs || 0) < 1200) return;
-        spawnCursorTrail(e.clientX, e.clientY);
-      }, { passive: true, capture: true });
+      const fireTrail = e => {
+        if (!STATE._cursorForceMouse && e.pointerType === 'touch' && Date.now() - (STATE._lastTouchTs || 0) < 800) return;
+        if (typeof e.clientX === 'number' && typeof e.clientY === 'number') {
+          spawnCursorTrail(e.clientX, e.clientY);
+        }
+      };
+      ['mousemove', 'pointermove', 'pointerrawupdate', 'mouseover', 'pointerover'].forEach(ev => {
+        document.addEventListener(ev, fireTrail, { passive: true, capture: true });
+      });
     }
     try {
       const blur = Math.max(0, Math.min(24, Number.isFinite(Number(theme.blurPx)) ? Number(theme.blurPx) : 12));
@@ -5928,10 +6040,20 @@
         const bw = Math.max(0, Math.min(4, Number.isFinite(Number(theme.borderWidthPx)) ? Number(theme.borderWidthPx) : 1));
         const glow = Math.max(0, Math.min(100, Number.isFinite(Number(theme.glowStrength)) ? Number(theme.glowStrength) : 35)) / 100;
         const glowPx = Math.round(glow * 26);
+        if (theme.fontFamilyPreset === 'custom' && theme.customFontName && !STATE._customFontLoaded && !STATE._customFontLoading) {
+          STATE._customFontLoading = true;
+          fontDbGet().then(rec => {
+            STATE._customFontLoading = false;
+            if (rec && rec.buffer) {
+              loadCustomFontFromBuffer(rec.buffer).then(() => applyUiTheme(loadUiTheme())).catch(() => {});
+            }
+          }).catch(() => { STATE._customFontLoading = false; });
+        }
         const fontMap = {
           mono: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
           rounded: '"Trebuchet MS", "Nunito", ui-rounded, system-ui, sans-serif',
           compact: 'system-ui, -apple-system, sans-serif',
+          custom: STATE._customFontLoaded ? '"MeetMateCustomFont", system-ui, sans-serif' : '',
           default: ''
         };
         const ff = fontMap[theme.fontFamilyPreset || 'default'] || '';
