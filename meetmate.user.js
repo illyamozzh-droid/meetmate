@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      3.4.2
+// @version      3.5.0
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -3660,7 +3660,7 @@
       if (!inCall && !isHome) return;
       const now = NOW();
       const hasPendingButtons = Boolean(STATE.pendingRollCallText) && (NOW() - (STATE.pendingRollCallCreatedAt || 0) < 90000);
-      const pollInterval = hasPendingButtons ? 1200 : (inCall ? CONFIG.TG_POLL_INTERVAL_MS : Math.max(CONFIG.TG_POLL_INTERVAL_MS, 8000));
+      const pollInterval = hasPendingButtons ? 900 : (inCall ? Math.min(CONFIG.TG_POLL_INTERVAL_MS || 2200, 1800) : Math.max(CONFIG.TG_POLL_INTERVAL_MS || 2200, 6000));
       if (now - STATE.lastTgPollAt < pollInterval) return;
       STATE.lastTgPollAt = now;
       STATE.tgPollingBusy = true;
@@ -4609,33 +4609,42 @@
     }
   }
 
-  function capturePresentationFrame({ maxWidth = 1600, quality = 0.88 } = {}) {
+  function capturePresentationFrame({ maxWidth = 1024, quality = 0.72 } = {}) {
     if (!CONFIG.CAPTURE_SCREEN_FOR_GEMINI) return null;
     try {
-      const videos = [...document.querySelectorAll('video')].filter(video => {
-        if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return false;
-        const rect = video.getBoundingClientRect();
-        return rect.width >= 160 && rect.height >= 100;
+      // Support BOTH <video> (Google Meet / Zoom video share) AND <canvas> (Zoom WebAssembly screen share!)
+      const sources = [...document.querySelectorAll('video, canvas')].filter(el => {
+        if (!el || el.closest('#meet-ua-helper-host')) return false;
+        const isVideo = el.tagName === 'VIDEO';
+        if (isVideo) {
+          if (el.readyState < 2 || !el.videoWidth || !el.videoHeight) return false;
+        } else {
+          if (!el.width || !el.height || el.width < 220 || el.height < 140) return false;
+        }
+        const rect = el.getBoundingClientRect();
+        return rect.width >= 200 && rect.height >= 120;
       });
-      if (!videos.length) return null;
+      if (!sources.length) return null;
 
-      videos.sort((a, b) => {
+      sources.sort((a, b) => {
         const ra = a.getBoundingClientRect();
         const rb = b.getBoundingClientRect();
         return (rb.width * rb.height) - (ra.width * ra.height);
       });
-      const targetVideo = videos[0];
-      const scale = targetVideo.videoWidth > maxWidth ? maxWidth / targetVideo.videoWidth : 1;
+      const target = sources[0];
+      const srcW = target.tagName === 'VIDEO' ? target.videoWidth : target.width;
+      const srcH = target.tagName === 'VIDEO' ? target.videoHeight : target.height;
+      const scale = srcW > maxWidth ? maxWidth / srcW : 1;
       const canvas = document.createElement('canvas');
-      canvas.width = Math.max(1, Math.round(targetVideo.videoWidth * scale));
-      canvas.height = Math.max(1, Math.round(targetVideo.videoHeight * scale));
+      canvas.width = Math.max(1, Math.round(srcW * scale));
+      canvas.height = Math.max(1, Math.round(srcH * scale));
       const ctx = canvas.getContext('2d');
       if (!ctx) return null;
-      ctx.drawImage(targetVideo, 0, 0, canvas.width, canvas.height);
+      ctx.drawImage(target, 0, 0, canvas.width, canvas.height);
       const dataUrl = canvas.toDataURL('image/jpeg', quality);
       const base64 = dataUrl.split(',')[1] || '';
       if (!base64) return null;
-      return { base64, mimeType: 'image/jpeg', width: canvas.width, height: canvas.height };
+      return { base64, mimeType: 'image/jpeg', width: canvas.width, height: canvas.height, kind: target.tagName };
     } catch (error) {
       console.warn('[MeetMate] Screen capture:', error);
       return null;
@@ -6770,13 +6779,13 @@
     STATE.replyInProgress = true;
     try {
       if (!claimedPreparedReply && !claimedPreparedPromise) {
-        await SLEEP(1300);
+        await SLEEP(650);
       }
       const freshContext = STATE.buffer.map(item => item.text).join('\n').slice(-CONFIG.MAX_CONTEXT_CHARS) || context || line;
       const screenFrame = capturePresentationFrame() || preCapturedFrame;
       const fastPrompt = [
-        'Проаналізуй останні репліки вчителя' + (screenFrame ? ' та прикріплений скріншот екрана/презентації в Meet.' : '.'),
-        'Дай миттєву, максимально коротку відповідь простими словами (1–2 речення), щоб учень міг одразу сказати вголос.',
+        'Проаналізуй' + (screenFrame ? ' ПРИКРІПЛЕНИЙ СКРІНШОТ ЕКРАНА/ТРАНСЛЯЦІЇ та' : '') + ' останні репліки вчителя.',
+        screenFrame ? 'ВАЖЛИВО: Якщо на екрані видно тест, питання або варіанти А/Б/В/Г/Д — спочатку чітко назви правильну літеру/відповідь з екрана, а потім 1 коротке речення чому.' : 'Дай максимально коротку відповідь простими словами (1–2 речення), щоб учень міг одразу сказати вголос.',
         'Контекст субтитрів:',
         freshContext
       ].join('\n\n');
@@ -6802,8 +6811,8 @@
               }))
             : askGemini(fastPrompt, screenFrame, {
                 thinkingLevel: 'low',
-                maxOutputTokens: 200,
-                timeout: 5500
+                maxOutputTokens: 220,
+                timeout: 8500
               }));
 
       const fastTask = fastSourcePromise.then(async reply => {
