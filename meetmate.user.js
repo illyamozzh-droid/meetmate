@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      2.9.1
+// @version      3.3.2
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -645,6 +645,12 @@
     for (const w of words) {
       out.add(w);
       const low = w.toLocaleLowerCase('uk-UA');
+      // Універсальні відмінкові закінчення для будь-якого імені (Оля→Олю/Олі, Юля→Юлю, Аня→Аню, Дмитро→Дмитра/Дмитре)
+      if (low.length >= 3 && /[аяо]$/i.test(low)) {
+        const base = w.slice(0, -1);
+        const ends = /[я]$/i.test(low) ? ['я', 'ю', 'і', 'є', 'е'] : /[а]$/i.test(low) ? ['а', 'у', 'і', 'о', 'е'] : ['о', 'а', 'у', 'е', 'і'];
+        for (const e of ends) out.add(base + e);
+      }
       if (low.length >= 5) {
         const stem = w.slice(0, -1);
         out.add(`${stem}*`);
@@ -652,110 +658,245 @@
       if (low.length >= 7) {
         out.add(`${w.slice(0, -2)}*`);
       }
-      // Часті варіанти української/російської транслітерації у субтитрах Meet
+      // Універсальна UA <-> RU адаптація (для будь-якого імені, без хардкоду)
       if (/^і/i.test(low)) out.add('И' + w.slice(1));
       if (/^и/i.test(low)) out.add('І' + w.slice(1));
+      if (/^о/i.test(low) && low.length >= 5) out.add('Е' + w.slice(1));
+      if (/^о/i.test(low) && low.length >= 6) out.add('А' + w.slice(1));
+      if (/^е/i.test(low) && low.length >= 5) out.add('О' + w.slice(1));
+      if (/^к/i.test(low) && low.length >= 6) out.add('Е' + w.toLocaleLowerCase('uk-UA'));
+      if (/^дмитр/i.test(low)) out.add('Дмитрий');
+      if (/^микол/i.test(low)) out.add('Николай');
     }
     return [...out];
   }
 
+  const TRIGGER_BAD_WORDS = new Set([
+    'ля', 'лі', 'лю', 'ле', 'ло', 'ла', 'ль', 'дя', 'тя', 'ня', 'ря',
+    'для', 'після', 'на', 'не', 'ні', 'та', 'да', 'до', 'по', 'за', 'із', 'зі', 'від', 'при', 'без', 'між', 'під', 'над', 'про',
+    'це', 'чи', 'ну', 'ой', 'ей', 'як', 'ми', 'ви', 'ти', 'он', 'ось', 'так', 'всі', 'все', 'але', 'або', 'що', 'хто', 'де', 'тут', 'там',
+    'може', 'можу', 'можна', 'можеш', 'буде', 'було', 'бути', 'має', 'мають', 'треба',
+    'мати', 'матір', 'матери', 'матері', 'мат', 'матер', 'бля', 'блять', 'бляха', 'сука', 'хуй', 'пізда', 'пизда', 'їбати', 'ебать', 'нах', 'нахуй'
+  ]);
+  const TRIGGER_PROFANITY_RE = /(блят|блять|сук[аиу]|ху[йяєю]|пізд|пизд|єб[ауио]|еб[ауио]|наху[йя]|матір|матер|мат[иь]|застос)/i;
+
+  function isSafeNameTrigger(term) {
+    const clean = String(term || '').toLocaleLowerCase('uk-UA').replace(/\*$/g, '').trim().replace(/[^\p{L}'’ʼ-]+/gu, '');
+    if (clean.length < 3) return false;
+    if (TRIGGER_BAD_WORDS.has(clean)) return false;
+    if (TRIGGER_PROFANITY_RE.test(clean)) return false;
+    return true;
+  }
+
   async function generateAiTriggersForName(fullName) {
-    const base = generateBasicTriggersFromName(fullName);
+    const base = generateBasicTriggersFromName(fullName).filter(isSafeNameTrigger);
     if (!fullName || !hasAnyAiAccess()) {
       return base;
     }
     try {
       const prompt = [
         `Для українського імені та/або прізвища «${fullName}» згенеруй список тригерів для пошуку в живих субтитрах Google Meet.`,
-        'Включи: усі популярні українські відмінки, кличний відмінок, зменшувальні форми, російські відповідники та типові фонетичні спотворення/помилки розпізнавання мовлення Google Meet (напр. плутанина і/и/е, о/а, зж/ж, н/м).',
+        'Включи: усі популярні українські відмінки, кличний відмінок, російські відповідники та типові фонетичні спотворення/помилки розпізнавання мовлення (напр. і/и, о/а).',
+        'ЗАБОРОНЕНО: короткі склади (менше 3 літер, напр. «ля»), чужі імена, звичайні слова та лайку.',
         'Поверни ТІЛЬКИ слова через кому в один рядок, без нумерації, без пояснень і без лапок.'
       ].join('\n');
       const reply = await askGemini(prompt, null, {
         thinkingLevel: 'low',
         maxOutputTokens: 320,
         timeout: 12000,
-        systemInstruction: 'Відповідай лише списком слів через кому в один рядок.'
+        systemInstruction: 'Відповідай лише безпечним списком слів від 3 літер через кому в один рядок.'
       });
       if (!reply) return base;
       const aiWords = cleanReadableText(reply)
         .replace(/[\n;]+/g, ',')
         .split(',')
         .map(s => s.replace(/^[•\-*\d.)\s]+/, '').replace(/[«»"'`]/g, '').trim())
-        .filter(s => s.length >= 2 && s.length <= 40);
-      return [...new Set([...base, ...aiWords])].slice(0, 45);
+        .filter(isSafeNameTrigger);
+      return [...new Set([...base, ...aiWords])].slice(0, 40);
     } catch (_) {
       return base;
     }
   }
 
-  function getMatches(line) {
-    const names = CONFIG.NAME_TRIGGERS.filter(term => phraseMatches(line, term));
-    const source = normalizeText(line).toLocaleLowerCase('uk-UA');
+  const CALLOUT_CUE_RE = /(\?|(?<!\p{L})(ти тут|ты тут|ти є|ты есть|відповідай|отвечай|відповідь|ответ|прочитай|читай|скажи|назви|назови|будь ласка|пожалуйста|давай|включи|увімкни|мікро|микро|камеру|не чути|не слышно|підключись|подключись|що скажеш|что скажешь|до дошки|к доске|далі|дальше|перевір|проверь|продовжуй|продолжай|твій|твоя|твоє|твой|твоя|твоё|слухаєш|слушаешь|де ти|где ты|зараз|сейчас|хто|кто|приклади|номер|завдання|задание)(?!\p{L}))/iu;
 
-    const nameStopWords = new Set(['ви', 'ти', 'ми', 'он', 'на', 'не', 'ні', 'та', 'да', 'що', 'як', 'це', 'чи', 'для', 'або', 'але', 'про', 'від', 'при', 'без', 'між', 'під', 'над', 'так', 'всі', 'все', 'може']);
-    const rawTargets = [
-      ...(CONFIG.PARTICIPANT_NAME ? normalizeText(CONFIG.PARTICIPANT_NAME).split(/\s+/) : []),
-      ...(CONFIG.NAME_TRIGGERS || []).flatMap(t => normalizeText(t).replace(/\*$/g, '').split(/\s+/))
-    ];
+  function normalizeAsrPhonetic(raw) {
+    let s = String(raw || '').toLocaleLowerCase('uk-UA').trim();
+    if (!s) return '';
+    // 100% universal mixed-script & Latin -> Cyrillic transliteration (works for ANY name!)
+    const hasLat = /[a-z]/.test(s);
+    const hasCyr = /[а-яіїєґ]/.test(s);
+    if (hasLat) {
+      if (hasCyr) {
+        // Mixed homoglyphs like "Mоzzhеrin" -> normalize Latin visually/phonetically
+        const cyrHomToLat = { а:'a', е:'e', о:'o', р:'p', с:'c', х:'x', і:'i', к:'k', м:'m', т:'t', в:'b' };
+        s = s.replace(/[аеорсхікмтв]/g, ch => cyrHomToLat[ch] || ch);
+      }
+      // Standard Ukrainian/Russian digraphs -> Cyrillic
+      s = s
+        .replace(/shch|sch/g, 'ш')
+        .replace(/zh|zzh/g, 'ж')
+        .replace(/ch/g, 'ч')
+        .replace(/sh/g, 'ш')
+        .replace(/kh/g, 'х')
+        .replace(/ts/g, 'ц')
+        .replace(/ya|ia/g, 'а')
+        .replace(/yu|iu/g, 'у')
+        .replace(/ye|ie/g, 'е')
+        .replace(/yi|ji/g, 'і')
+        .replace(/yo|io/g, 'о')
+        .replace(/a/g, 'а').replace(/b/g, 'б').replace(/c/g, 'с').replace(/d/g, 'д')
+        .replace(/e/g, 'е').replace(/f/g, 'ф').replace(/g/g, 'г').replace(/h/g, 'г')
+        .replace(/i/g, 'і').replace(/j/g, 'і').replace(/k/g, 'к').replace(/l/g, 'л')
+        .replace(/m/g, 'м').replace(/n/g, 'н').replace(/o/g, 'а').replace(/p/g, 'п')
+        .replace(/r/g, 'р').replace(/s/g, 'с').replace(/t/g, 'т').replace(/u/g, 'у')
+        .replace(/v/g, 'в').replace(/w/g, 'в').replace(/x/g, 'кс').replace(/y/g, 'і')
+        .replace(/z/g, 'з');
+    }
+    // Normalize Ukrainian + Russian ASR confusions
+    s = s
+      .replace(/[’ʼ'`ьъ]/g, '')
+      .replace(/зж|жж|дж/g, 'ж')
+      .replace(/ы|ї|й/g, 'і')
+      .replace(/и/g, 'і')
+      .replace(/є|э/g, 'е')
+      .replace(/ё/g, 'о')
+      .replace(/ґ/g, 'г')
+      .replace(/щ/g, 'ш')
+      .replace(/я/g, 'а')
+      .replace(/ю/g, 'у')
+      .replace(/о/g, 'а')
+      .replace(/([а-яіїєґ])\1+/g, '$1');
+    return s.replace(/[^\p{L}]+/gu, '');
+  }
+
+  function stripSelfSpeakerLabel(line) {
+    let s = normalizeText(line || '');
+    if (!s) return '';
+    const colonIdx = s.indexOf(':');
+    if (colonIdx > 0 && colonIdx <= 36) {
+      const prefix = s.slice(0, colonIdx).trim();
+      const rest = s.slice(colonIdx + 1).trim();
+      const pPh = normalizeAsrPhonetic(prefix);
+      const myWords = CONFIG.PARTICIPANT_NAME
+        ? normalizeText(CONFIG.PARTICIPANT_NAME).split(/\s+/).map(normalizeAsrPhonetic).filter(Boolean)
+        : [];
+      const prefixIsSelf = myWords.length > 0 && myWords.some(mw => mw.length >= 3 && pPh.includes(mw));
+      if (prefixIsSelf && rest.length >= 2) return rest;
+    }
+    return s;
+  }
+
+  function getMatches(line) {
+    // Remove leading self speaker label (e.g. "Ілля Мозжерін: ...") so our own mic never triggers us
+    const cleanedLine = stripSelfSpeakerLabel(line);
+    const source = normalizeText(cleanedLine).toLocaleLowerCase('uk-UA');
+    const hasCalloutCue = CALLOUT_CUE_RE.test(source);
+
+    const safeTriggers = (CONFIG.NAME_TRIGGERS || []).filter(isSafeNameTrigger);
+    const names = [];
+    const seen = new Set();
+    const addMatch = (label, score) => {
+      if (score < 72) return;
+      const key = String(label || '').toLocaleLowerCase('uk-UA').trim();
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      names.push(label);
+    };
+
+    // Tier 1: Exact / stem match against safe curated triggers (score 95)
+    for (const term of safeTriggers) {
+      if (!phraseMatches(cleanedLine, term)) continue;
+      const tLow = String(term).toLocaleLowerCase('uk-UA').replace(/\*$/g, '').trim();
+      if (TRIGGER_BAD_WORDS.has(tLow) || TRIGGER_PROFANITY_RE.test(tLow)) continue;
+      addMatch(term, 95);
+    }
+
+    // Tier 2: Real PARTICIPANT_NAME words only — ASR phonetic + confidence scoring
+    const realNameWords = CONFIG.PARTICIPANT_NAME
+      ? normalizeText(CONFIG.PARTICIPANT_NAME)
+          .split(/[\s\-–—]+/)
+          .map(w => w.replace(/[^\p{L}'’ʼ]+/gu, '').trim())
+          .filter(w => w.length >= 3 && !TRIGGER_BAD_WORDS.has(w.toLocaleLowerCase('uk-UA')))
+      : [];
+
     const targetPhonetics = [...new Set(
-      rawTargets
-        .map(w => w.trim())
-        .filter(w => w.length >= 2 && !nameStopWords.has(w.toLocaleLowerCase('uk-UA')))
-        .map(normalizePhoneticUk)
-        .filter(p => p.length >= 3)
+      realNameWords.map(normalizeAsrPhonetic).filter(p => p.length >= 3)
     )];
 
     const lineWords = source.split(/[^\p{L}]+/u).filter(w => w.length >= 1);
-    const linePhonetics = lineWords.map(normalizePhoneticUk);
+    const linePhonetics = lineWords.map(normalizeAsrPhonetic);
 
     const candidates = [];
     for (let idx = 0; idx < lineWords.length; idx++) {
       const w1 = lineWords[idx];
       const lp = linePhonetics[idx];
-      if (w1.length >= 2 && lp && lp.length >= 2) candidates.push({ raw: w1, lp, isBigram: false });
+      const w1Low = w1.toLocaleLowerCase('uk-UA');
+      if (w1.length >= 3 && lp && lp.length >= 3 && !TRIGGER_BAD_WORDS.has(w1Low) && !TRIGGER_PROFANITY_RE.test(w1Low)) {
+        candidates.push({ raw: w1, lp, nWords: 1 });
+      }
+      // 2-word split recovery ("Іль я", "Моз жерін", "Мозже рін")
       if (idx + 1 < lineWords.length) {
         const w2 = lineWords[idx + 1];
-        if (w1.length <= 6 && w2.length <= 8 && !nameStopWords.has(w1) && !nameStopWords.has(w2)) {
-          const pairRaw = w1 + ' ' + w2;
-          const pairLp = normalizePhoneticUk(w1 + w2);
-          if (pairLp && pairLp.length >= 3) candidates.push({ raw: pairRaw, lp: pairLp, isBigram: true });
+        const w2Low = w2.toLocaleLowerCase('uk-UA');
+        if (w1.length <= 9 && w2.length <= 9 && !TRIGGER_BAD_WORDS.has(w1Low) && !TRIGGER_BAD_WORDS.has(w2Low)) {
+          const joinedRaw = w1Low + w2Low;
+          const pairLp = normalizeAsrPhonetic(joinedRaw);
+          if (pairLp && pairLp.length >= 3 && !TRIGGER_PROFANITY_RE.test(joinedRaw)) {
+            candidates.push({ raw: w1 + ' ' + w2, lp: pairLp, nWords: 2 });
+          }
+        }
+      }
+      // 3-word split recovery ("моз же рін")
+      if (idx + 2 < lineWords.length) {
+        const w2 = lineWords[idx + 1];
+        const w3 = lineWords[idx + 2];
+        const w2Low = w2.toLocaleLowerCase('uk-UA');
+        const w3Low = w3.toLocaleLowerCase('uk-UA');
+        if (w1.length <= 4 && w2.length <= 4 && w3.length <= 5 && !TRIGGER_BAD_WORDS.has(w1Low) && !TRIGGER_BAD_WORDS.has(w2Low) && !TRIGGER_BAD_WORDS.has(w3Low)) {
+          const joinedRaw = w1Low + w2Low + w3Low;
+          const triLp = normalizeAsrPhonetic(joinedRaw);
+          if (triLp && triLp.length >= 5 && !TRIGGER_PROFANITY_RE.test(joinedRaw)) {
+            candidates.push({ raw: `${w1} ${w2} ${w3}`, lp: triLp, nWords: 3 });
+          }
         }
       }
     }
 
-    for (const tw of targetPhonetics) {
-      const isShort = tw.length <= 3;
-      const maxDist = tw.length >= 7 ? 2 : (tw.length >= 4 ? 1 : 0);
-      const twTail = tw.length >= 6 ? tw.slice(1) : '';
-      let matched = false;
+    const firstCharOk = (a, b) => {
+      if (!a || !b) return false;
+      if (a[0] === b[0]) return true;
+      const eq = ['іиїй', 'еє', 'оа', 'гґх', 'зсц', 'жшч', 'дт', 'бп', 'вф', 'нм'];
+      return eq.some(g => g.includes(a[0]) && g.includes(b[0]));
+    };
 
+    const cueBonus = hasCalloutCue ? 15 : 0;
+
+    for (const tw of targetPhonetics) {
       for (const c of candidates) {
         const lp = c.lp;
-        if (!lp || nameStopWords.has(c.raw.toLocaleLowerCase('uk-UA'))) continue;
-
-        if (isShort) {
-          if (lp === tw) { names.push(c.raw); matched = true; break; }
+        if (!lp) continue;
+        // Exact phonetic match (after ASR normalization)
+        if (lp === tw && !TRIGGER_BAD_WORDS.has(lp)) {
+          addMatch(c.raw, c.nWords === 1 ? 94 : 88);
           continue;
         }
-        if (Math.abs(lp.length - tw.length) <= maxDist && levenshteinDist(lp, tw) <= maxDist) {
-          names.push(c.raw); matched = true; break;
-        }
+        // Short targets (<= 3 phonetic chars) require EXACT ASR match (zero fuzzy!)
+        if (tw.length <= 3) continue;
 
-        if (twTail && lp.length >= 5 && !c.isBigram) {
-          const lpCore = lp.slice(0, twTail.length);
-          if (Math.abs(lpCore.length - twTail.length) <= 1 && levenshteinDist(lpCore, twTail) <= 1) {
-            names.push(c.raw); matched = true; break;
-          }
-        }
+        const maxDist = tw.length >= 10 ? 3 : (tw.length >= 7 ? 2 : 1);
+        const lenDiff = Math.abs(lp.length - tw.length);
+        if (lenDiff > (maxDist >= 3 ? 2 : (maxDist >= 2 ? 1 : maxDist))) continue;
+        if (!firstCharOk(lp, tw)) continue;
 
-        if (tw.length >= 6 && lp.length >= 5 && !c.isBigram) {
-          const twPrefix = tw.slice(0, lp.length);
-          if (Math.abs(twPrefix.length - lp.length) <= 1 && levenshteinDist(lp, twPrefix) <= 1) {
-            names.push(c.raw); matched = true; break;
-          }
-        }
+        const dist = levenshteinDist(lp, tw);
+        if (dist > maxDist) continue;
+
+        // Confidence scoring:
+        // dist=1 -> 78 (always triggers); dist=2 -> 64 (+15 cue=79); dist=3 on 10+ letter names -> 60 (+15 cue=75, only when addressed!)
+        const baseScore = dist === 1 ? (c.nWords === 1 ? 78 : 74) : (dist === 2 ? 64 : 60);
+        addMatch(c.raw, baseScore + cueBonus);
       }
-      if (matched) continue;
     }
 
     const keywords = CONFIG.KEYWORD_TRIGGERS.filter(term => phraseMatches(line, term));
@@ -1490,6 +1631,57 @@
       saveUiTheme({ cursorTrailColor: hex });
     });
 
+    // Section 5b: Interface Spacing & Layout (for PC / tablet)
+    const secLayout = makeProSec('📐 Розмітка і відступи інтерфейсу');
+    const pWideW = makeProSlider('Ширина вікна (ПК)', 620, 1060, 10, Number(curInitTheme.uiWideWidthPx) || 760, 'px', v => saveUiTheme({ uiWideWidthPx: v }));
+    const pGap = makeProSlider('Відступ між блоками (gap)', 2, 20, 1, Number.isFinite(Number(curInitTheme.uiGapPx)) ? curInitTheme.uiGapPx : 6, 'px', v => saveUiTheme({ uiGapPx: v }));
+    const pPad = makeProSlider('Внутрішній відступ (padding)', 6, 24, 1, Number.isFinite(Number(curInitTheme.uiPadPx)) ? curInitTheme.uiPadPx : 12, 'px', v => saveUiTheme({ uiPadPx: v }));
+    const colRow = document.createElement('div');
+    colRow.style.cssText = 'display:flex;gap:5px;align-items:center;';
+    const colLbl = document.createElement('span');
+    colLbl.textContent = 'Колонки (ПК):';
+    colLbl.style.cssText = 'font-size:11.5px;color:#e2e8f0;margin-right:4px;';
+    const colBtns = [];
+    const syncColBtns = active => {
+      colBtns.forEach(([n, b]) => {
+        const on = n === active;
+        b.style.borderColor = on ? 'rgba(56,189,248,0.9)' : 'rgba(255,255,255,0.16)';
+        b.style.background = on ? 'rgba(56,189,248,0.22)' : 'rgba(255,255,255,0.05)';
+      });
+    };
+    colRow.appendChild(colLbl);
+    [1, 2, 3].forEach(n => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'quick-btn';
+      b.style.cssText = 'flex:1;padding:4px 6px;font-size:11px;';
+      b.textContent = `${n}`;
+      b.addEventListener('click', () => {
+        syncColBtns(n);
+        saveUiTheme({ uiWideCols: n });
+      });
+      colBtns.push([n, b]);
+      colRow.appendChild(b);
+    });
+    syncColBtns(Math.max(1, Math.min(3, Number(curInitTheme.uiWideCols) || 2)));
+
+    const syncMzBtn = document.createElement('button');
+    syncMzBtn.type = 'button';
+    syncMzBtn.className = 'quick-btn';
+    syncMzBtn.textContent = '🔄 Синхронізувати налаштування Meet ↔ Zoom';
+    syncMzBtn.addEventListener('click', () => {
+      const fresh = loadUiTheme();
+      STATE._stickerObjectUrl = '';
+      STATE._stickerLoaded = false;
+      STATE._customFontLoaded = false;
+      applyUiTheme(fresh);
+      syncColBtns(Math.max(1, Math.min(3, Number(fresh.uiWideCols) || 2)));
+      pWideW.setVal(Number(fresh.uiWideWidthPx) || 760);
+      pGap.setVal(Number.isFinite(Number(fresh.uiGapPx)) ? fresh.uiGapPx : 6);
+      pPad.setVal(Number.isFinite(Number(fresh.uiPadPx)) ? fresh.uiPadPx : 12);
+      alert('Синхронізовано з загального сховища Tampermonkey (Meet ↔ Zoom)!');
+    });
+
     // Section 6: Theme JSON export/import
     const profSep = makeProSec('📦 Профіль оформлення (JSON)');
     const profRow = document.createElement('div');
@@ -1557,7 +1749,8 @@
         fontFamilyPreset: 'default', accentColor: '#38bdf8',
         alertSoundEnabled: true, alertSoundType: 'pixel', alertSoundVolume: 45,
         cursorTrailEnabled: false, cursorTrailEffect: 'dots', cursorTrailColor: '#38bdf8',
-        cursorTrailIntervalMs: 22, cursorTrailDurationMs: 420, cursorTrailSizePx: 8
+        cursorTrailIntervalMs: 22, cursorTrailDurationMs: 420, cursorTrailSizePx: 8,
+        uiWideWidthPx: 760, uiGapPx: 6, uiPadPx: 12, uiWideCols: 2
       });
     });
 
@@ -1568,6 +1761,7 @@
       secStyle, pBlur.el, pRad.el, pBorder.el, pGlow.el, fontRow, fontFileRow, accPicker.el,
       sndSep, sndRow, pSndVol.el,
       (() => { const d = document.createElement('details'); d.style.cssText = 'margin-top:4px;border:1px solid rgba(255,255,255,0.12);border-radius:8px;padding:6px 8px;background:rgba(15,23,42,0.35);'; const s = document.createElement('summary'); s.textContent = '✨ Слід за курсором (для ПК)'; s.style.cssText = 'cursor:pointer;font-size:11.5px;font-weight:700;color:#7dd3fc;user-select:none;'; const b = document.createElement('div'); b.style.cssText = 'display:flex;flex-direction:column;gap:7px;margin-top:8px;'; b.append(trEnableRow, trFxRow, pTrInt.el, pTrDur.el, pTrSize.el, trPicker.el); d.append(s, b); return d; })(),
+      secLayout, pWideW.el, pGap.el, pPad.el, colRow, syncMzBtn,
       profSep, profRow,
       proResetBtn
     );
@@ -1721,7 +1915,7 @@
         };
 
         const stSep = document.createElement('div');
-        stSep.textContent = '📌 Кутові стікери (обидва + курсор працюють одночасно)';
+        stSep.textContent = '📌 Кутові стікери (автосинхронізація Meet ↔ Zoom до 4 МБ)';
         stSep.style.cssText = 'margin-top:6px;padding-top:8px;border-top:1px solid rgba(255,255,255,0.12);font-size:11.5px;font-weight:700;color:#93c5fd;';
 
         const imgOnInit = Boolean(cur.stickerImg) && cur.stickerImgEnabled !== false;
@@ -4108,7 +4302,7 @@
   }
 
   function readCaptionSnapshot(root) {
-    if (!root) return;
+    if (!root || STATE.whisperActive) return;
     const raw = (root.innerText || root.textContent || '').replace(/\r/g, '');
     const lines = raw.split(/\n+/).map(normalizeText).filter(Boolean).slice(-20);
     for (const line of lines) addCaptionLine(line);
@@ -5365,7 +5559,11 @@
     rollcallCooldownSec: 180,
     customFontName: '',
     cursorForceMouse: false,
-    widePcUi: false
+    widePcUi: false,
+    uiWideWidthPx: 760,
+    uiGapPx: 6,
+    uiPadPx: 12,
+    uiWideCols: 2
   };
   function loadUiTheme() {
     try {
@@ -5511,7 +5709,33 @@
     });
   }
 
+  function blobToDataUrl(blob) {
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result || ''));
+      r.onerror = () => reject(r.error || new Error('FileReader error'));
+      r.readAsDataURL(blob);
+    });
+  }
+
+  function dataUrlToBlob(dataUrl, fallbackMime = 'application/octet-stream') {
+    const parts = String(dataUrl || '').split(',');
+    if (parts.length < 2) return null;
+    const m = parts[0].match(/data:([^;]+)/i);
+    const mime = m ? m[1] : fallbackMime;
+    const bin = atob(parts[1]);
+    const arr = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+    return new Blob([arr], { type: mime });
+  }
+
   async function stickerDbPut(blob, kind, mime) {
+    try {
+      if (typeof GM_setValue === 'function' && blob && blob.size <= 4 * 1024 * 1024) {
+        const dataUrl = await blobToDataUrl(blob);
+        GM_setValue('meetmate_shared_sticker_anim', JSON.stringify({ dataUrl, kind, mime: mime || blob.type || '', updatedAt: Date.now() }));
+      }
+    } catch (_) {}
     const db = await openStickerDb();
     return new Promise((resolve, reject) => {
       const tx = db.transaction('kv', 'readwrite');
@@ -5522,6 +5746,18 @@
   }
 
   async function stickerDbGet() {
+    try {
+      if (typeof GM_getValue === 'function') {
+        const raw = GM_getValue('meetmate_shared_sticker_anim', '');
+        if (raw) {
+          const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+          if (parsed && parsed.dataUrl) {
+            const blob = dataUrlToBlob(parsed.dataUrl, parsed.mime);
+            if (blob) return { blob, kind: parsed.kind || 'image', mime: parsed.mime || blob.type, updatedAt: parsed.updatedAt || 0, shared: true };
+          }
+        }
+      }
+    } catch (_) {}
     const db = await openStickerDb();
     return new Promise((resolve, reject) => {
       const tx = db.transaction('kv', 'readonly');
@@ -5532,6 +5768,9 @@
   }
 
   async function stickerDbClear() {
+    try {
+      if (typeof GM_setValue === 'function') GM_setValue('meetmate_shared_sticker_anim', '');
+    } catch (_) {}
     const db = await openStickerDb();
     return new Promise((resolve, reject) => {
       const tx = db.transaction('kv', 'readwrite');
@@ -6106,12 +6345,13 @@
           ${theme.settingsMode === 'advanced' ? '' : '.mm-pc-cursor-only { display: none !important; }'}
           ${theme.widePcUi ? `
           .settings-card {
-            width: min(94vw, 920px) !important;
-            max-width: 920px !important;
+            width: min(94vw, ${Math.max(620, Math.min(1060, Number(theme.uiWideWidthPx) || 760))}px) !important;
+            max-width: ${Math.max(620, Math.min(1060, Number(theme.uiWideWidthPx) || 760))}px !important;
             max-height: 88vh !important;
+            padding: ${Math.max(6, Math.min(24, Number.isFinite(Number(theme.uiPadPx)) ? Number(theme.uiPadPx) : 12))}px !important;
             display: grid !important;
-            grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
-            gap: 10px 14px !important;
+            grid-template-columns: repeat(${Math.max(1, Math.min(3, Number(theme.uiWideCols) || 2))}, minmax(0, 1fr)) !important;
+            gap: ${Math.max(2, Math.min(20, Number.isFinite(Number(theme.uiGapPx)) ? Number(theme.uiGapPx) : 6))}px ${Math.max(4, Math.min(24, (Number.isFinite(Number(theme.uiGapPx)) ? Number(theme.uiGapPx) : 6) + 4))}px !important;
             align-items: start !important;
           }
           .settings-card > .mm-span-full {
@@ -6119,8 +6359,8 @@
           }
           .settings-card > .mm-pro-panel[style*="display: flex"] {
             display: grid !important;
-            grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
-            gap: 8px 14px !important;
+            grid-template-columns: repeat(${Math.max(1, Math.min(3, Number(theme.uiWideCols) || 2))}, minmax(0, 1fr)) !important;
+            gap: ${Math.max(2, Math.min(20, Number.isFinite(Number(theme.uiGapPx)) ? Number(theme.uiGapPx) : 6))}px ${Math.max(4, Math.min(24, (Number.isFinite(Number(theme.uiGapPx)) ? Number(theme.uiGapPx) : 6) + 4))}px !important;
             align-items: start !important;
           }
           @media (max-width: 640px) {
@@ -6389,7 +6629,9 @@
   }
 
   async function handleTrigger(line, matches) {
-    if (STATE.awayMode && matches && matches.names && matches.names.length > 0) {
+    const _awayCdOk = (NOW() - (STATE._lastAwayAlertAt || 0)) >= 20000;
+    if (STATE.awayMode && _awayCdOk && matches && matches.names && matches.names.length > 0 && matches.names.some(n => String(n || '').trim().length >= 3)) {
+      STATE._lastAwayAlertAt = NOW();
       const excuse = 'вибачте, на хвилину відійшов, мікро підглючує, зараз повернусь';
       const draftId = `aw_${Date.now()}`;
       STATE.replyDrafts.set(draftId, excuse);
@@ -6412,6 +6654,12 @@
     }
     const timestamp = NOW();
     const eventTimestamp = timestamp;
+    const SPAM_STOP_TRIGGERS = new Set(['ля', 'лі', 'лю', 'для', 'на', 'не', 'ні', 'та', 'до', 'по', 'це', 'чи', 'ну', 'ой', 'ей', 'як', 'ми', 'ви', 'ти', 'он', 'да', 'ок', 'я', 'а', 'і', 'о']);
+    const cleanNames = (matches.names || []).filter(n => {
+      const norm = String(n || '').toLowerCase().trim().replace(/[^\p{L}\p{N}]+/gu, '');
+      return norm.length >= 3 && !SPAM_STOP_TRIGGERS.has(norm);
+    });
+    matches = { ...matches, names: cleanNames };
     const hasName = matches.names.length > 0;
     const hasKeyword = matches.keywords.length > 0;
     const signature = [...matches.names, ...matches.keywords].sort().join('|');
@@ -6423,8 +6671,15 @@
       const isFollowup = Boolean(matches._followup);
       const sinceName = timestamp - STATE.lastNameTriggerAt;
       const lineAddedNewInfo = isFollowup || isUrgentExam || /\?|відповідай|ти тут|зайди|зроби|скільки/i.test(line);
-      if (!isFollowup && sinceName < 4000) return;
-      if (!isFollowup && sinceName < 10000 && !lineAddedNewInfo && isSimilarTriggerLine(STATE.lastTriggeredNameLine, line)) return;
+      const hardCdMs = Math.max(10000, (Number(CONFIG.COOLDOWN_SEC) || 12) * 1000);
+      STATE.triggerSendTimestamps = (STATE.triggerSendTimestamps || []).filter(ts => timestamp - ts < 60000);
+      if (STATE.triggerSendTimestamps.length >= 3) {
+        pushDiagLog('Анти-спам: ліміт 3 тригери за хвилину');
+        return;
+      }
+      if (!isFollowup && sinceName < hardCdMs) return;
+      if (!isFollowup && sinceName < 60000 && isSimilarTriggerLine(STATE.lastTriggeredNameLine, line)) return;
+      STATE.triggerSendTimestamps.push(timestamp);
       STATE.lastNameTriggerAt = timestamp;
       STATE.lastTriggeredNameLine = line;
       pushDiagLog(isFollowup ? 'Питання після імені (автопідхоплення)' : `Тригер імені: ${matches.names.join(', ')}`);
@@ -6674,7 +6929,20 @@
       return;
     }
 
-    const target = findCaptionsButton();
+    let target = findCaptionsButton();
+    if (IS_ZOOM && !target) {
+      const moreBtn = [...document.querySelectorAll('button,[role="button"]')].find(b => {
+        if (b.disabled || b.closest('#meet-ua-helper-host')) return false;
+        const lbl = normalizeText(`${b.getAttribute('aria-label') || ''} ${b.getAttribute('title') || ''} ${b.innerText || ''}`).toLocaleLowerCase('uk-UA');
+        return /^(more|подробнее|більше|ещё|еще|more meeting controls)\b/i.test(lbl);
+      });
+      if (moreBtn && NOW() - (STATE._lastZoomMoreTryAt || 0) > 8000) {
+        STATE._lastZoomMoreTryAt = NOW();
+        moreBtn.click();
+        await SLEEP(350);
+        target = findCaptionsButton();
+      }
+    }
     if (target && (target.getAttribute('aria-pressed') === 'true' || target.getAttribute('aria-checked') === 'true')) {
       STATE.captionsConfirmedOn = true;
       return;
@@ -7957,6 +8225,19 @@
 
   function init() {
     if (STATE.initialized) return;
+    // Avoid double-mounting panels on Meet helper iframes or Zoom's outer wrapper shell
+    if (!IS_ZOOM && window.self !== window.top) return;
+    if (IS_ZOOM && window.self === window.top) {
+      const hasMeetingIframe = Boolean(document.querySelector('iframe#webclient, iframe[src*="/wc/"], iframe.pwa-webclient__iframe'));
+      if (hasMeetingIframe) {
+        STATE.initialized = true;
+        return;
+      }
+    }
+    if (document.getElementById('meet-ua-helper-host')) {
+      STATE.initialized = true;
+      return;
+    }
     STATE.initialized = true;
     try {
       buildPanel();
