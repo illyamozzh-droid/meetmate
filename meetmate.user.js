@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      3.3.2
+// @version      3.4.1
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -1065,7 +1065,7 @@
 
     const small = document.createElement('div');
     small.className = 'small';
-    small.textContent = 'Працює лише у відкритій вкладці Meet';
+    small.textContent = 'Працює у відкритій вкладці Meet / Zoom';
 
     panel.append(head, statusEl, buttons, small);
 
@@ -1745,7 +1745,7 @@
       saveUiTheme({
         cooldownSec: 12, rollcallCooldownSec: 180,
         vadThreshold: 0.015, vadSilenceMs: 650, vadMaxChunkSec: 12,
-        blurPx: 12, radiusPx: 14, borderWidthPx: 1, glowStrength: 35,
+        blurPx: 6, radiusPx: 14, borderWidthPx: 1, glowStrength: 35,
         fontFamilyPreset: 'default', accentColor: '#38bdf8',
         alertSoundEnabled: true, alertSoundType: 'pixel', alertSoundVolume: 45,
         cursorTrailEnabled: false, cursorTrailEffect: 'dots', cursorTrailColor: '#38bdf8',
@@ -3345,7 +3345,7 @@
         setStatus('Відкрив чат у Meet', 'active');
         await sendTelegram('💬 Відкрив чат у Google Meet.');
       } else {
-        await sendTelegram('❌ Не знайшов кнопку чату в Google Meet.');
+        await sendTelegram('❌ Не знайшов кнопку чату в Meet / Zoom.');
       }
       return;
     }
@@ -3450,22 +3450,8 @@
 
     const askMatch = /^\/?(?:ask|реши|виріши|розвяжи|розв'яжи|екран)(?:\s+([\s\S]+))?$/i.exec(text);
     if (askMatch) {
-      if (IS_ZOOM && !isInActiveCall()) {
-      const zBrowserLink = [...document.querySelectorAll('a, button')].find(el => {
-        const t = normalizeText(el.innerText || el.textContent || '').toLocaleLowerCase('uk-UA');
-        return /(join from your browser|войти с браузера|приєднатися з браузера|приєднуйтеся з браузера)/i.test(t);
-      });
-      if (zBrowserLink && !STATE.zoomBrowserJoinClicked) {
-        STATE.zoomBrowserJoinClicked = true;
-        zBrowserLink.click();
-        setStatus('Zoom: відкриваю веб-версію…', 'waiting');
-      }
-      pollTelegramCommands();
-      return;
-    }
-
-    if (!isInActiveCall()) {
-        await sendTelegram('⚠️ Команда /ask працює лише під час активного уроку в Meet.');
+      if (!isInActiveCall()) {
+        await sendTelegram('⚠️ Команда /ask працює лише під час активного уроку в Meet / Zoom.');
         return;
       }
       if (!CONFIG.SEND_TO_GEMINI || !hasAnyAiAccess()) {
@@ -3496,7 +3482,7 @@
     // 4e. Що було за останні 5-10 хвилин: /recap
     if (/^(?:recap|пропустил|пропустив|що_було|дайджест)$/i.test(cleanCmd)) {
       if (!isInActiveCall()) {
-        await sendTelegram('⚠️ Команда /recap працює лише під час активного уроку в Meet.');
+        await sendTelegram('⚠️ Команда /recap працює лише під час активного уроку в Meet / Zoom.');
         return;
       }
       if (!CONFIG.SEND_TO_GEMINI || !hasAnyAiAccess()) {
@@ -4224,11 +4210,22 @@
 
     const lastBuf = STATE.buffer.length ? STATE.buffer[STATE.buffer.length - 1] : null;
     const lastLower = lastBuf ? lastBuf.text.toLocaleLowerCase('uk-UA') : '';
-    const isProgressiveUpdate = lastBuf && (timestamp - lastBuf.time < 15000) && (
+    const wordOverlapHigh = (a, b) => {
+      const wa = a.split(/[^\p{L}\p{N}]+/u).filter(w => w.length >= 2);
+      const wb = b.split(/[^\p{L}\p{N}]+/u).filter(w => w.length >= 2);
+      if (wa.length < 4 || wb.length < 4) return false;
+      const setA = new Set(wa);
+      const setB = new Set(wb);
+      let shared = 0;
+      for (const w of setA) if (setB.has(w)) shared++;
+      return (shared / Math.min(setA.size, setB.size)) >= 0.55;
+    };
+    const isProgressiveUpdate = lastBuf && (timestamp - lastBuf.time < 22000) && (
       key.startsWith(lastLower) ||
       lastLower.startsWith(key) ||
       (lastLower.length >= 16 && key.includes(lastLower)) ||
-      isSimilarTriggerLine(lastLower, key)
+      isSimilarTriggerLine(lastLower, key) ||
+      wordOverlapHigh(lastLower, key)
     );
 
     if (isProgressiveUpdate) {
@@ -5536,7 +5533,7 @@
     cursorHasCustom: false,
     cursorUrl: '',
     settingsMode: 'simple',
-    blurPx: 12,
+    blurPx: 6,
     radiusPx: 14,
     accentColor: '#38bdf8',
     vadThreshold: 0.015,
@@ -5746,6 +5743,7 @@
   }
 
   async function stickerDbGet() {
+    if (STATE._stickerObjectUrl && STATE._stickerLoaded) return null;
     try {
       if (typeof GM_getValue === 'function') {
         const raw = GM_getValue('meetmate_shared_sticker_anim', '');
@@ -5970,6 +5968,7 @@
       if (existing) existing.remove();
       if (styleEl) styleEl.remove();
       STATE._cursorEnabled = false;
+      STATE._cursorIsMouse = false;
       return;
     }
 
@@ -6236,8 +6235,9 @@
     const t = STATE._trailCfg;
     if (!t || !t.enabled) return;
     const now = performance.now();
-    const minInt = Math.max(10, Math.min(90, Number(t.intervalMs) || 22));
+    const minInt = Math.max(18, Math.min(90, Number(t.intervalMs) || 28));
     if (now - (STATE._lastTrailTs || 0) < minInt) return;
+    if ((STATE._activeTrailCount || 0) >= 18) return;
     STATE._lastTrailTs = now;
 
     const color = /^#[0-9a-f]{6}$/i.test(String(t.color || '')) ? t.color : '#38bdf8';
@@ -6247,27 +6247,29 @@
     const half = sz / 2;
     const el = document.createElement('div');
     el.setAttribute('aria-hidden', 'true');
+    STATE._activeTrailCount = (STATE._activeTrailCount || 0) + 1;
+    const done = () => { el.remove(); STATE._activeTrailCount = Math.max(0, (STATE._activeTrailCount || 1) - 1); };
 
     if (fx === 'ring') {
       el.style.cssText = `position:fixed;left:${x}px;top:${y}px;width:${sz + 4}px;height:${sz + 4}px;margin:-${(sz + 4) / 2}px 0 0 -${(sz + 4) / 2}px;border-radius:50%;border:2px solid ${color};pointer-events:none;z-index:2147483645;`;
       document.documentElement.appendChild(el);
-      el.animate([{ transform: 'scale(0.6)', opacity: 0.9 }, { transform: 'scale(2.8)', opacity: 0 }], { duration: dur, easing: 'ease-out' }).onfinish = () => el.remove();
+      el.animate([{ transform: 'scale(0.6)', opacity: 0.9 }, { transform: 'scale(2.8)', opacity: 0 }], { duration: dur, easing: 'ease-out' }).onfinish = done;
     } else if (fx === 'sparks') {
       const dx = (Math.random() - 0.5) * (sz * 4.5);
       const dy = (Math.random() - 0.5) * (sz * 4.5);
       const p = Math.max(3, sz * 0.7);
       el.style.cssText = `position:fixed;left:${x}px;top:${y}px;width:${p}px;height:${p}px;margin:-${p / 2}px 0 0 -${p / 2}px;border-radius:1px;background:${color};box-shadow:0 0 ${sz}px ${color};pointer-events:none;z-index:2147483645;`;
       document.documentElement.appendChild(el);
-      el.animate([{ transform: 'translate(0,0) rotate(0deg) scale(1)', opacity: 1 }, { transform: `translate(${dx}px,${dy}px) rotate(135deg) scale(0.2)`, opacity: 0 }], { duration: dur, easing: 'ease-out' }).onfinish = () => el.remove();
+      el.animate([{ transform: 'translate(0,0) rotate(0deg) scale(1)', opacity: 1 }, { transform: `translate(${dx}px,${dy}px) rotate(135deg) scale(0.2)`, opacity: 0 }], { duration: dur, easing: 'ease-out' }).onfinish = done;
     } else if (fx === 'neon') {
       const n = sz * 1.8;
       el.style.cssText = `position:fixed;left:${x}px;top:${y}px;width:${n}px;height:${n}px;margin:-${n / 2}px 0 0 -${n / 2}px;border-radius:50%;background:${color};filter:blur(${Math.max(3, Math.round(sz * 0.6))}px);pointer-events:none;z-index:2147483645;`;
       document.documentElement.appendChild(el);
-      el.animate([{ transform: 'scale(1)', opacity: 0.78 }, { transform: 'scale(0.2)', opacity: 0 }], { duration: dur, easing: 'ease-out' }).onfinish = () => el.remove();
+      el.animate([{ transform: 'scale(1)', opacity: 0.78 }, { transform: 'scale(0.2)', opacity: 0 }], { duration: dur, easing: 'ease-out' }).onfinish = done;
     } else {
       el.style.cssText = `position:fixed;left:${x}px;top:${y}px;width:${sz}px;height:${sz}px;margin:-${half}px 0 0 -${half}px;border-radius:50%;background:${color};box-shadow:0 0 ${Math.max(4, sz)}px ${color}99;pointer-events:none;z-index:2147483645;`;
       document.documentElement.appendChild(el);
-      el.animate([{ transform: 'scale(1)', opacity: 0.9 }, { transform: 'scale(0.15)', opacity: 0 }], { duration: dur, easing: 'ease-out' }).onfinish = () => el.remove();
+      el.animate([{ transform: 'scale(1)', opacity: 0.9 }, { transform: 'scale(0.15)', opacity: 0 }], { duration: dur, easing: 'ease-out' }).onfinish = done;
     }
   }
 
@@ -6334,8 +6336,7 @@
         const ff = fontMap[theme.fontFamilyPreset || 'default'] || '';
         dynSt.textContent = `
           .panel, .settings-card, .sched-card, .hud {
-            backdrop-filter: blur(${blur}px) !important;
-            -webkit-backdrop-filter: blur(${blur}px) !important;
+            ${blur > 0 ? `backdrop-filter: blur(${blur}px) !important; -webkit-backdrop-filter: blur(${blur}px) !important;` : 'backdrop-filter: none !important; -webkit-backdrop-filter: none !important;'}
             border-radius: ${rad}px !important;
             border-width: ${bw}px !important;
             ${glowPx > 0 ? `box-shadow: 0 8px 32px rgba(0,0,0,0.45), 0 0 ${glowPx}px ${acc}44 !important;` : ''}
@@ -6889,8 +6890,9 @@
 
   function isInActiveCall() {
     if (IS_ZOOM) {
-      if (document.querySelector('.footer__btns-container, .meeting-client, .video-avatar__avatar, #wc-footer')) return true;
       if (findLeaveButton()) return true;
+      if (document.querySelector('#wc-footer, .footer__btns-container, #wc-container-left, .video-avatar__avatar, .meeting-client')) return true;
+      if (document.querySelector('.join-dialog, .preview-meeting-info')) return false;
       return false;
     }
     if (findLeaveButton()) return true;
@@ -7814,25 +7816,39 @@
     }) || null;
   }
 
+  const ARROW_OR_SETTINGS_RE = /(налаштування|настройки|параметри|параметры|settings|options|menu|меню|додатков|дополнительн|more|arrow|chevron|caret|dropdown|popup|select a|вибрати|выбрать|audio options|video options|фон|background|ефект|effect)/i;
+
   function findMicControlButton() {
     if (IS_ZOOM) {
-      const zMic = document.querySelector('.join-audio-container__btn button, button.join-audio-container__btn, button[aria-label*="mute my microphone" i], button[aria-label*="unmute my microphone" i]');
-      if (zMic && !zMic.closest('#meet-ua-helper-host')) return zMic;
+      const candidates = [...document.querySelectorAll('button.join-audio-container__btn, button[aria-label*="mute my microphone" i], button[aria-label*="unmute my microphone" i], button[aria-label*="выключить звук" i], button[aria-label*="включить звук" i], button[aria-label*="вимкнути звук" i], button[aria-label*="увімкнути звук" i]')];
+      const zMic = candidates.find(b => {
+        if (!b || b.disabled || b.closest('#meet-ua-helper-host')) return false;
+        if (b.getAttribute('aria-haspopup') === 'true' || b.getAttribute('aria-haspopup') === 'menu') return false;
+        const lbl = `${b.getAttribute('aria-label') || ''} ${b.getAttribute('title') || ''} ${b.className || ''}`;
+        return !ARROW_OR_SETTINGS_RE.test(lbl);
+      });
+      if (zMic) return zMic;
     }
     return findControlButton(
       /(turn on microphone|turn off microphone|увімкнути мікрофон|вимкнути мікрофон|включить микрофон|выключить микрофон|отключить микрофон|mute microphone|unmute microphone)/i,
-      /(налаштування|параметри|settings|options|menu|меню|додатков|more)/i
+      ARROW_OR_SETTINGS_RE
     );
   }
 
   function findCameraControlButton() {
     if (IS_ZOOM) {
-      const zCam = document.querySelector('.send-video-container__btn button, button.send-video-container__btn, button[aria-label*="start my video" i], button[aria-label*="stop my video" i]');
-      if (zCam && !zCam.closest('#meet-ua-helper-host')) return zCam;
+      const candidates = [...document.querySelectorAll('button.send-video-container__btn, button[aria-label*="start my video" i], button[aria-label*="stop my video" i], button[aria-label*="остановить видео" i], button[aria-label*="включить видео" i], button[aria-label*="зупинити відео" i], button[aria-label*="увімкнути відео" i]')];
+      const zCam = candidates.find(b => {
+        if (!b || b.disabled || b.closest('#meet-ua-helper-host')) return false;
+        if (b.getAttribute('aria-haspopup') === 'true' || b.getAttribute('aria-haspopup') === 'menu') return false;
+        const lbl = `${b.getAttribute('aria-label') || ''} ${b.getAttribute('title') || ''} ${b.className || ''}`;
+        return !ARROW_OR_SETTINGS_RE.test(lbl);
+      });
+      if (zCam) return zCam;
     }
     return findControlButton(
       /(turn on camera|turn off camera|увімкнути камеру|вимкнути камеру|включить камеру|выключить камеру|отключить камеру|turn on video|turn off video)/i,
-      /(налаштування|параметри|settings|options|menu|меню|ефект|effect|фон|background|more)/i
+      ARROW_OR_SETTINGS_RE
     );
   }
 
@@ -7841,6 +7857,8 @@
     if (btn.getAttribute('data-is-muted') === 'false') return true;
     if (btn.getAttribute('data-is-muted') === 'true') return false;
     const label = normalizeText(`${btn.getAttribute('aria-label') || ''} ${btn.getAttribute('title') || ''}`).toLocaleLowerCase('uk-UA');
+    if (/\bunmute\b|увімкнути|включить|start my video|turn on/i.test(label)) return false;
+    if (/\bstop my video\b|зупинити відео|остановить видео/i.test(label)) return true;
     if (turnOffPattern.test(label)) return true;
     return false;
   }
@@ -8267,7 +8285,7 @@
         STATE.captionsObserver = null;
       }
       discoverMeetElements();
-    }, 200);
+    }, 900);
     setStatus('Готовий — очікую субтитри', 'waiting');
   }
 
