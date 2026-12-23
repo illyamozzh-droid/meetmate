@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      4.6.3
+// @version      4.6.4
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -26,7 +26,48 @@
 (() => {
   'use strict';
   const IS_ZOOM = /(?:^|\.)zoom\.us$/i.test(location.hostname || '');
-  const APP_VERSION = (() => {
+  function compareSemverLite(a, b) {
+    const pa = String(a || '').split('.').map(n => parseInt(n, 10) || 0);
+    const pb = String(b || '').split('.').map(n => parseInt(n, 10) || 0);
+    const len = Math.max(pa.length, pb.length);
+    for (let i = 0; i < len; i++) {
+      const da = pa[i] || 0;
+      const db = pb[i] || 0;
+      if (da > db) return 1;
+      if (da < db) return -1;
+    }
+    return 0;
+  }
+
+  function checkSilentUpdateBadge(footerEl) {
+    if (!footerEl || STATE._silentUpdateChecked || typeof GM_xmlhttpRequest !== 'function') return;
+    STATE._silentUpdateChecked = true;
+    GM_xmlhttpRequest({
+      method: 'GET',
+      url: 'https://meetmate-relay.illyamozzh.workers.dev/api/version',
+      timeout: 6000,
+      onload: (res) => {
+        try {
+          if (!res || res.status !== 200) return;
+          const data = JSON.parse(res.responseText || '{}');
+          if (!data.ok || !data.version) return;
+          if (compareSemverLite(data.version, APP_VERSION) > 0 && !footerEl.querySelector('.mm-silent-upd')) {
+            const link = document.createElement('a');
+            link.className = 'mm-silent-upd';
+            link.href = data.installUrl || 'https://meetmate-relay.illyamozzh.workers.dev/install/meetmate.user.js';
+            link.target = '_blank';
+            link.rel = 'noopener noreferrer';
+            link.textContent = ` · ↑ v${data.version}`;
+            link.title = `Доступна нова версія MeetMate v${data.version} (натисни для оновлення в 1 клік)`;
+            link.style.cssText = 'color:#6ee7b7;text-decoration:none;font-weight:700;cursor:pointer;';
+            footerEl.appendChild(link);
+          }
+        } catch (_) {}
+      }
+    });
+  }
+
+    const APP_VERSION = (() => {
     try {
       if (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version) {
         return String(GM_info.script.version);
@@ -1074,6 +1115,7 @@
     const small = document.createElement('div');
     small.className = 'small';
     small.textContent = `Meet / Zoom · v${APP_VERSION}`;
+    setTimeout(() => checkSilentUpdateBadge(small), 3500);
 
     panel.append(head, statusEl, buttons, small);
 
