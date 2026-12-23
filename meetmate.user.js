@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      4.5.1
+// @version      4.6.0
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -1869,7 +1869,7 @@
     extrasDetails.append(extrasSum, extrasBody);
 
     // Section 6: Theme JSON export/import
-    const profSep = makeProSec('📦 Профіль оформлення (JSON)');
+    const profSep = makeProSec('📦 Перенесення на інший пристрій / Профіль');
     const profRow = document.createElement('div');
     profRow.style.cssText = 'display:flex;gap:6px;';
     const expThemeBtn = document.createElement('button');
@@ -1956,7 +1956,118 @@
       (() => { const d = document.createElement('details'); d.style.cssText = 'border:1px solid rgba(255,255,255,0.1);border-radius:8px;padding:6px 8px;background:rgba(2,6,23,0.35);'; const s = document.createElement('summary'); s.textContent = '✨ Слід за курсором (для ПК)'; s.style.cssText = 'cursor:pointer;font-size:11.5px;font-weight:700;color:#7dd3fc;user-select:none;'; const b = document.createElement('div'); b.style.cssText = 'display:flex;flex-direction:column;gap:7px;margin-top:8px;'; b.append(trEnableRow, trFxRow, pTrInt.el, pTrDur.el, pTrSize.el, trPicker.el); d.append(s, b); return d; })()
     );
     const cardLayout = makeProCard(secLayout, pWideW.el, pGap.el, pPad.el, colRow, syncMzBtn);
-    const cardProf = makeProCard(profSep, profRow, proResetBtn);
+    const fullBakRow = document.createElement('div');
+    fullBakRow.style.cssText = 'display:flex;gap:6px;';
+    const expAllBtn = document.createElement('button');
+    expAllBtn.type = 'button';
+    expAllBtn.className = 'quick-btn';
+    expAllBtn.style.cssText = 'flex:1;border-color:rgba(16,185,129,0.45);background:rgba(16,185,129,0.14);font-weight:700;';
+    expAllBtn.textContent = '💾 Експорт усе (файл)';
+    expAllBtn.addEventListener('click', async () => {
+      try {
+        const safeCfg = {
+          APP_NAME: CONFIG.APP_NAME,
+          PARTICIPANT_NAME: CONFIG.PARTICIPANT_NAME,
+          NAME_TRIGGERS: CONFIG.NAME_TRIGGERS,
+          LESSON_SCHEDULE: CONFIG.LESSON_SCHEDULE,
+          SILENCE_ALERT_MIN: CONFIG.SILENCE_ALERT_MIN,
+          LOBBY_TIMEOUT_MIN: CONFIG.LOBBY_TIMEOUT_MIN,
+          AUTO_LEAVE_AT_END: CONFIG.AUTO_LEAVE_AT_END,
+          PC_MODE: CONFIG.PC_MODE,
+          COOLDOWN_SEC: CONFIG.COOLDOWN_SEC,
+          ROLLCALL_COOLDOWN_SEC: CONFIG.ROLLCALL_COOLDOWN_SEC,
+          HOTKEYS: CONFIG.HOTKEYS,
+          CURRENT_WEEK_TYPE: CONFIG.CURRENT_WEEK_TYPE
+        };
+        const theme = loadUiTheme();
+        let sharedAnim = '';
+        try {
+          if (typeof GM_getValue === 'function') sharedAnim = String(GM_getValue('meetmate_shared_sticker_anim', '') || '');
+        } catch (_) {}
+        if (!sharedAnim) {
+          try {
+            const db = await openStickerDb();
+            const rec = await new Promise((res, rej) => {
+              const req = db.transaction('kv', 'readonly').objectStore('kv').get('corner_sticker');
+              req.onsuccess = () => res(req.result || null);
+              req.onerror = () => rej(req.error);
+            });
+            if (rec && rec.blob && rec.blob.size <= 6 * 1024 * 1024) {
+              const dataUrl = await blobToDataUrl(rec.blob);
+              sharedAnim = JSON.stringify({ dataUrl, kind: rec.kind || 'image', mime: rec.mime || rec.blob.type || '', updatedAt: Date.now() });
+            }
+          } catch (_) {}
+        }
+        let cheatNotes = '';
+        try {
+          cheatNotes = (typeof GM_getValue === 'function') ? String(GM_getValue('meetmate_cheat_notes', '') || '') : (localStorage.getItem('meetmate_cheat_notes') || '');
+        } catch (_) {}
+        const backup = {
+          _meetmateBackup: 1,
+          version: APP_VERSION,
+          exportedAt: new Date().toISOString(),
+          config: safeCfg,
+          theme,
+          sharedAnim,
+          cheatNotes
+        };
+        const json = JSON.stringify(backup);
+        downloadTextFile(`meetmate-backup-v${APP_VERSION}.json`, json);
+        setStatus('Бекап збережено (без API-ключів) ✅', 'active');
+      } catch (err) {
+        alert('Помилка експорту: ' + ((err && err.message) || err));
+      }
+    });
+
+    const impAllLbl = document.createElement('label');
+    impAllLbl.textContent = '📂 Імпорт усе (файл)';
+    impAllLbl.style.cssText = 'flex:1;text-align:center;border:1px solid rgba(56,189,248,0.45);background:rgba(56,189,248,0.14);padding:6px;border-radius:8px;cursor:pointer;font-weight:700;font-size:11.5px;display:flex;align-items:center;justify-content:center;';
+    const impAllInp = document.createElement('input');
+    impAllInp.type = 'file';
+    impAllInp.accept = '.json,application/json';
+    impAllInp.style.display = 'none';
+    impAllInp.addEventListener('change', async ev => {
+      const file = ev.target.files && ev.target.files[0];
+      ev.target.value = '';
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const data = JSON.parse(text);
+        if (!data || !data._meetmateBackup) throw new Error('Це не файл бекапу MeetMate.');
+        if (data.config && typeof data.config === 'object') {
+          Object.assign(CONFIG, data.config);
+          saveSettingsObject(data.config);
+        }
+        if (data.sharedAnim && typeof data.sharedAnim === 'string') {
+          try {
+            if (typeof GM_setValue === 'function') GM_setValue('meetmate_shared_sticker_anim', data.sharedAnim);
+            const parsed = JSON.parse(data.sharedAnim);
+            if (parsed && parsed.dataUrl) {
+              const blob = dataUrlToBlob(parsed.dataUrl, parsed.mime);
+              if (blob) await stickerDbPut(blob, parsed.kind || 'image', parsed.mime || blob.type || '');
+            }
+          } catch (_) {}
+        }
+        if (typeof data.cheatNotes === 'string') {
+          try {
+            if (typeof GM_setValue === 'function') GM_setValue('meetmate_cheat_notes', data.cheatNotes);
+            else localStorage.setItem('meetmate_cheat_notes', data.cheatNotes);
+          } catch (_) {}
+        }
+        if (data.theme && typeof data.theme === 'object') {
+          STATE._stickerObjectUrl = '';
+          STATE._stickerLoaded = false;
+          saveUiTheme(data.theme);
+        }
+        alert('✅ Усе перенесено (розклад, налаштування, гіфки, шпаргалка)! Онови сторінку для повного оновлення меню.');
+      } catch (err) {
+        alert('Помилка імпорту: ' + ((err && err.message) || err));
+      }
+    });
+    impAllLbl.appendChild(impAllInp);
+    fullBakRow.append(expAllBtn, impAllLbl);
+
+    const cardProf = makeProCard(profSep, fullBakRow, profRow, proResetBtn);
 
     // Dedicated visible Chip Pet settings card right inside Pro Settings too!
     const cardChip = makeProCard(
