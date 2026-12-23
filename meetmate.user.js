@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      4.6.1
+// @version      4.6.3
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -4780,7 +4780,10 @@
       '[role="region"][aria-label*="субтитр" i]',
       '[aria-label*="субтитр" i][role="region"]',
       '[aria-label*="субтитр" i]',
-      '[aria-label*="captions" i]'
+      '[aria-label*="captions" i]',
+      '[aria-label*="титр" i]',
+      '.a4cQT',
+      '[jsname="YSxPC"]'
     ];
     for (const selector of labeledSelectors) {
       const candidates = [...document.querySelectorAll(selector)];
@@ -4798,7 +4801,7 @@
       if (isHelperOrControlElement(el) || hasLeaveInside(el) || isSidePanel(el)) return false;
       const rect = el.getBoundingClientRect();
       if (rect.width < 100 || rect.height < 20) return false;
-      if (rect.top < vh * 0.35 || rect.bottom > vh - 30) return false;
+      if (rect.top < vh * 0.32 || rect.bottom > vh - 10) return false;
 
       const btnCount = el.querySelectorAll('button,[role="button"]').length;
       if (btnCount >= 6) return false;
@@ -7451,6 +7454,22 @@
     return !!findButtonByLabel(/підняти руку|опустити руку|поднять руку|опустить руку|raise hand|lower hand|увімкнути субтитри|вимкнути субтитри|включить субтитры|выключить субтитры|субтитри|субтитры|captions/i);
   }
 
+  function isCaptionButtonOn(btn) {
+    if (!btn) return false;
+    if (btn.getAttribute('aria-pressed') === 'true' || btn.getAttribute('aria-checked') === 'true') return true;
+    const label = normalizeText(`${btn.getAttribute('aria-label') || ''} ${btn.getAttribute('title') || ''} ${btn.innerText || ''}`).toLocaleLowerCase('uk-UA');
+    return /^(вимкнути|turn off|disable|отключить|сховати|hide|закрити|close|выкл)/i.test(label) &&
+      /(субтитр|caption|subtitle|титр|транскрипт|transcript)/i.test(label);
+  }
+
+  function findCaptionsTurnOffButton() {
+    const buttons = [...document.querySelectorAll('button,[role="button"]')];
+    return buttons.find(button => {
+      if (button.disabled || button.closest('#meet-ua-helper-host')) return false;
+      return isCaptionButtonOn(button);
+    }) || null;
+  }
+
   function findCaptionsButton() {
     if (IS_ZOOM) {
       const zCc = [...document.querySelectorAll('button,[role="button"]')].find(b => {
@@ -7462,11 +7481,11 @@
     }
     const buttons = [...document.querySelectorAll('button,[role="button"]')];
     return buttons.find(button => {
-      if (button.disabled) return false;
+      if (button.disabled || button.closest('#meet-ua-helper-host')) return false;
       const label = normalizeText(`${button.getAttribute('aria-label') || ''} ${button.getAttribute('title') || ''} ${button.innerText || ''}`).toLocaleLowerCase('uk-UA');
       const matchesCaption = /(субтитр|caption|subtitle|титр)/i.test(label);
       const isSettingsOrLang = /(налаштування|настройки|settings|мова|language|переклад|translate|колір|розмір шрифту)/i.test(label);
-      const startsWithTurnOff = /^(вимкнути|turn off|disable|отключить|сховати)/i.test(label);
+      const startsWithTurnOff = /^(вимкнути|turn off|disable|отключить|сховати|hide|закрити|close)/i.test(label);
       return matchesCaption && !isSettingsOrLang && !startsWithTurnOff;
     }) || null;
   }
@@ -7477,6 +7496,16 @@
     const existingRoot = findCaptionsRoot();
     if (existingRoot) {
       STATE.captionsConfirmedOn = true;
+      return;
+    }
+    // Never toggle captions OFF if Meet/Zoom already shows an active "Turn off captions" button!
+    if (findCaptionsTurnOffButton()) {
+      STATE.captionsConfirmedOn = true;
+      setStatus('Субтитри вже увімкнені — очікую фрази', 'active');
+      return;
+    }
+    // Cap retries so UI never gets stuck looping or flickering on "Перевіряю..."
+    if ((STATE.captionsAttemptCount || 0) >= 4) {
       return;
     }
     // Never poke Meet's captions button while Meet's Settings dialog is already open
@@ -7506,24 +7535,26 @@
         }) || null;
       }
     }
-    if (target && (target.getAttribute('aria-pressed') === 'true' || target.getAttribute('aria-checked') === 'true')) {
+    if (target && isCaptionButtonOn(target)) {
       STATE.captionsConfirmedOn = true;
+      setStatus('Субтитри вже увімкнені — очікую фрази', 'active');
       return;
     }
 
     const now = NOW();
-    const waitMs = target ? CONFIG.CAPTIONS_CHECK_INTERVAL_SEC * 1000 : 750;
+    const waitMs = target ? Math.max(2500, CONFIG.CAPTIONS_CHECK_INTERVAL_SEC * 1000) : 1200;
     if (now - STATE.lastCaptionsAttemptAt < waitMs) return;
     STATE.lastCaptionsAttemptAt = now;
+    STATE.captionsAttemptCount = (STATE.captionsAttemptCount || 0) + 1;
 
     STATE.captionsEnableBusy = true;
     try {
       if (target) {
         const targetLabel = normalizeText(`${target.getAttribute('aria-label') || ''} ${target.innerText || ''}`).toLocaleLowerCase('uk-UA');
-        const isDirectCcBtn = /(увімкнути субтитри|вимкнути субтитри|turn on captions|turn off captions|включить субтитры)/i.test(targetLabel);
+        const isDirectCcBtn = /(увімкнути субтитри|вимкнути субтитри|turn on captions|turn off captions|включить субтитры|выключить субтитры|closed captions|субтитри)/i.test(targetLabel);
         target.click();
-        await SLEEP(250);
-        if (isDirectCcBtn) {
+        await SLEEP(350);
+        if (isDirectCcBtn || isCaptionButtonOn(target) || findCaptionsTurnOffButton() || findCaptionsRoot()) {
           STATE.captionsConfirmedOn = true;
           setStatus('Субтитри увімкнено — очікую мовлення', 'active');
           return;
@@ -7531,9 +7562,9 @@
 
         const menuItems = [...document.querySelectorAll('[role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], button, li')];
         const captionItem = menuItems.find(item => {
-          if (item === target || isHelperOrControlElement(item) && item.closest('#meet-ua-helper-host')) return false;
+          if (item === target || (isHelperOrControlElement(item) && item.closest('#meet-ua-helper-host'))) return false;
           const text = normalizeText(`${item.getAttribute('aria-label') || ''} ${item.innerText || ''}`).toLocaleLowerCase('uk-UA');
-          return /(увімкнути субтитри|субтитри в реальному часі|turn on captions|live captions)/i.test(text) &&
+          return /(увімкнути субтитри|субтитри в реальному часі|turn on captions|live captions|включить субтитры)/i.test(text) &&
             !/(перекласти|translate)/i.test(text);
         });
 
@@ -7544,20 +7575,19 @@
             /субтитри в реальному часі|✓|✔/i.test(itemText);
 
           if (alreadyOn) {
-
             document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true }));
             STATE.captionsConfirmedOn = true;
             setStatus('Субтитри вже увімкнені', 'active');
           } else {
             captionItem.click();
-            await SLEEP(200);
+            await SLEEP(250);
             STATE.captionsConfirmedOn = true;
             setStatus('Субтитри увімкнено — очікую мовлення', 'active');
           }
           return;
         }
 
-        setStatus('Перевіряю увімкнення субтитрів…', 'waiting');
+        setStatus('Перевір субтитри у Meet (кнопка натиснута)', 'waiting');
         return;
       }
 
@@ -7738,6 +7768,10 @@
   async function leaveCallAndReset(reasonText) {
     if (STATE.leftCallTriggered) return;
     STATE.leftCallTriggered = true;
+    try {
+      const curLesson = typeof getUpcomingLesson === 'function' ? getUpcomingLesson() : null;
+      if (curLesson) markScheduleLessonHandled(getScheduleLessonKey(curLesson));
+    } catch (_) {}
     setStatus('Вимикаю камеру/мікрофон і виходжу…', 'alert');
     try { ensureMicAndCameraOff(true); } catch (_) {}
 
@@ -8346,6 +8380,53 @@
     }
   }
 
+  const SCHEDULE_HANDLED_STORAGE_KEY = 'meetmate_schedule_handled_keys_v1';
+
+  function getScheduleLessonKey(lesson, now = new Date()) {
+    return `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}-${lesson.day}-${lesson.start}`;
+  }
+
+  function normalizeMeetingRoomId(url) {
+    const raw = String(url || '').toLowerCase();
+    const m = raw.match(/meet\.google\.com\/([a-z]{3}-[a-z]{4}-[a-z]{3})/);
+    if (m) return `meet:${m[1]}`;
+    const z = raw.match(/zoom\.us\/(?:j|wc|wc\/join)\/(\d{6,})/);
+    if (z) return `zoom:${z[1]}`;
+    return raw.split('?')[0].replace(/\/+$/, '');
+  }
+
+  function readHandledScheduleKeys() {
+    try {
+      const raw = (typeof GM_getValue === 'function')
+        ? GM_getValue(SCHEDULE_HANDLED_STORAGE_KEY, '[]')
+        : localStorage.getItem(SCHEDULE_HANDLED_STORAGE_KEY);
+      const arr = Array.isArray(raw) ? raw : JSON.parse(raw || '[]');
+      return Array.isArray(arr) ? arr.filter(x => typeof x === 'string') : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function hasScheduleLessonBeenHandled(key) {
+    if (STATE.scheduleLastOpenKey === key) return true;
+    return readHandledScheduleKeys().includes(key);
+  }
+
+  function markScheduleLessonHandled(key) {
+    if (!key) return;
+    STATE.scheduleLastOpenKey = key;
+    try {
+      const keys = readHandledScheduleKeys();
+      if (!keys.includes(key)) {
+        keys.push(key);
+        const trimmed = keys.slice(-40);
+        const serialized = JSON.stringify(trimmed);
+        if (typeof GM_setValue === 'function') GM_setValue(SCHEDULE_HANDLED_STORAGE_KEY, serialized);
+        try { localStorage.setItem(SCHEDULE_HANDLED_STORAGE_KEY, serialized); } catch (_) {}
+      }
+    } catch (_) {}
+  }
+
   function maybeOpenScheduledLesson() {
     if (isSchedulePaused()) {
       if (location.pathname === '/' || location.pathname === '') setStatus('⏸ Розклад на паузі', 'waiting');
@@ -8353,14 +8434,15 @@
     }
     const lesson = getUpcomingLesson();
     if (!lesson) return;
-    const now = new Date();
-    const key = `${now.getFullYear()}-${now.getMonth()+1}-${now.getDate()}-${lesson.day}-${lesson.start}`;
-    if (STATE.scheduleLastOpenKey === key) return;
-    if (location.href.startsWith(lesson.url)) {
-      STATE.scheduleLastOpenKey = key;
+    const key = getScheduleLessonKey(lesson);
+    const sameRoom = normalizeMeetingRoomId(location.href) === normalizeMeetingRoomId(lesson.url);
+    if (sameRoom) {
+      // Already in (or returning from) this lesson — persist so leaving to landing won't re-open it!
+      markScheduleLessonHandled(key);
       return;
     }
-    STATE.scheduleLastOpenKey = key;
+    if (hasScheduleLessonBeenHandled(key)) return;
+    markScheduleLessonHandled(key);
     setStatus(`Відкриваю: ${lesson.subject}`, 'alert');
     window.location.assign(lesson.url);
   }
@@ -8377,7 +8459,7 @@
     }) || null;
   }
 
-  const ARROW_OR_SETTINGS_RE = /(налаштування|настройки|параметри|параметры|settings|options|menu|меню|додатков|дополнительн|more|arrow|chevron|caret|dropdown|popup|select a|вибрати|выбрать|audio options|video options|фон|background|ефект|effect|компьютер|комп'ютер|computer|expand|open audio|open video)/i;
+  const ARROW_OR_SETTINGS_RE = /(?<!\p{L})(?:налаштування|настройки|параметри|параметры|settings|options|menu|меню|додатков|дополнительн|more|arrow|chevron|caret|dropdown|popup|select a|вибрати|выбрать|audio options|video options|фон|фона|фонів|background|ефект|effect|компьютер|комп'ютер|computer|expand|open audio|open video)(?!\p{L})/iu;
 
   function isRealZoomToggleButton(b) {
     if (!b || b.disabled || b.closest('#meet-ua-helper-host')) return false;
@@ -8392,6 +8474,35 @@
     return true;
   }
 
+  const OTHER_PARTICIPANT_RE = /(користувача|учасника|participant|для всіх|for everyone|всіх учасників|усіх)/i;
+
+  function isRealMeetToggleButton(b) {
+    if (!b || b.disabled || b.closest('#meet-ua-helper-host')) return false;
+    if (b.closest('[role="menu"], [role="dialog"], [class*="popover"]')) return false;
+    if (b.getAttribute('aria-haspopup') === 'menu' || b.getAttribute('aria-haspopup') === 'true') return false;
+    if (b.hasAttribute('aria-expanded') && b.getAttribute('data-is-muted') === null) return false;
+    const lbl = normalizeText(`${b.getAttribute('aria-label') || ''} ${b.getAttribute('title') || ''} ${b.innerText || ''}`).toLocaleLowerCase('uk-UA');
+    if (ARROW_OR_SETTINGS_RE.test(lbl) || OTHER_PARTICIPANT_RE.test(lbl)) return false;
+    const rect = b.getBoundingClientRect ? b.getBoundingClientRect() : null;
+    if (rect && rect.width > 0 && rect.width < 34) return false; // skip ^ chevron arrow next to mic/cam
+    return true;
+  }
+
+  function findMeetToggleControl(includePattern) {
+    const all = [...document.querySelectorAll('button,[role="button"]')].filter(isRealMeetToggleButton);
+    // Prefer canonical Meet bottom-bar buttons that carry data-is-muted
+    const withMuted = all.find(el => {
+      if (el.getAttribute('data-is-muted') === null) return false;
+      const lbl = normalizeText(`${el.getAttribute('aria-label') || ''} ${el.getAttribute('title') || ''} ${el.innerText || ''}`).toLocaleLowerCase('uk-UA');
+      return includePattern.test(lbl);
+    });
+    if (withMuted) return withMuted;
+    return all.find(el => {
+      const lbl = normalizeText(`${el.getAttribute('aria-label') || ''} ${el.getAttribute('title') || ''} ${el.innerText || ''}`).toLocaleLowerCase('uk-UA');
+      return includePattern.test(lbl);
+    }) || null;
+  }
+
   function findMicControlButton() {
     if (IS_ZOOM) {
       const zRoot = document.querySelector('#wc-footer, .footer__btns-container') || document;
@@ -8400,9 +8511,8 @@
       if (zMic) return zMic;
       return null;
     }
-    return findControlButton(
-      /(turn on microphone|turn off microphone|увімкнути мікрофон|вимкнути мікрофон|включить микрофон|выключить микрофон|отключить микрофон|mute microphone|unmute microphone)/i,
-      ARROW_OR_SETTINGS_RE
+    return findMeetToggleControl(
+      /(turn on microphone|turn off microphone|увімкнути мікрофон|вимкнути мікрофон|увімк\.? мікрофон|вимк\.? мікрофон|включить микрофон|выключить микрофон|отключить микрофон|mute microphone|unmute microphone|ctrl\s*\+\s*d)/i
     );
   }
 
@@ -8414,9 +8524,8 @@
       if (zCam) return zCam;
       return null;
     }
-    return findControlButton(
-      /(turn on camera|turn off camera|увімкнути камеру|вимкнути камеру|включить камеру|выключить камеру|отключить камеру|turn on video|turn off video)/i,
-      ARROW_OR_SETTINGS_RE
+    return findMeetToggleControl(
+      /(turn on camera|turn off camera|увімкнути камеру|вимкнути камеру|увімк\.? камеру|вимк\.? камеру|включить камеру|выключить камеру|отключить камеру|turn on video|turn off video|ctrl\s*\+\s*e)/i
     );
   }
 
@@ -8425,7 +8534,7 @@
     if (btn.getAttribute('data-is-muted') === 'false') return true;
     if (btn.getAttribute('data-is-muted') === 'true') return false;
     const label = normalizeText(`${btn.getAttribute('aria-label') || ''} ${btn.getAttribute('title') || ''}`).toLocaleLowerCase('uk-UA');
-    if (/\bunmute\b|увімкнути|включить|start my video|turn on/i.test(label)) return false;
+    if (/\bunmute\b|увімкнути|увімк\.|включить|start my video|turn on/i.test(label)) return false;
     if (/\bstop my video\b|зупинити відео|остановить видео/i.test(label)) return true;
     if (turnOffPattern.test(label)) return true;
     return false;
@@ -8555,6 +8664,8 @@
     }
 
     if (!isInActiveCall()) {
+      STATE._postJoinMuteDone = false;
+      STATE.captionsAttemptCount = 0;
       maybeJoinMeeting();
       checkLobbyTimeout();
       pollTelegramCommands();
@@ -8562,6 +8673,14 @@
     }
     STATE.lobbyEnteredAt = 0;
     STATE.lobbyTimeoutHandled = false;
+
+    if (!STATE._postJoinMuteDone && (CONFIG.AUTO_MUTE_MIC_BEFORE_JOIN || CONFIG.AUTO_TURN_CAMERA_OFF_BEFORE_JOIN)) {
+      STATE._postJoinMuteDone = true;
+      try { ensureMicAndCameraOff(); } catch (_) {}
+      setTimeout(() => { try { ensureMicAndCameraOff(); } catch (_) {} }, 800);
+      setTimeout(() => { try { ensureMicAndCameraOff(); } catch (_) {} }, 2000);
+      setTimeout(() => { try { ensureMicAndCameraOff(); } catch (_) {} }, 3500);
+    }
 
     maybeEnableCaptions();
     runSelfCheckIfNeeded();
