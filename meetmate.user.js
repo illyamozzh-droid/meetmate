@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      4.1.0
+// @version      4.2.0
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -1117,7 +1117,11 @@
     quickExtrasRow.id = 'mm-quick-extras-row';
     quickExtrasRow.append(quickGameBtn, quickNotesBtn);
 
-    quickIsland.append(quickCamBtn, quickMicBtn, quickChatBtn, quickSettingsBtn, quickExtrasRow, quickLeaveBtn);
+    const quickDragGrip = document.createElement('div');
+    quickDragGrip.textContent = '⠿ Пульт';
+    quickDragGrip.style.cssText = 'font-size:10px;font-weight:700;color:#94a3b8;text-align:center;cursor:move;touch-action:none;user-select:none;padding:2px 0 4px;border-bottom:1px solid rgba(255,255,255,0.08);width:100%;';
+    quickIsland.append(quickDragGrip, quickCamBtn, quickMicBtn, quickChatBtn, quickSettingsBtn, quickExtrasRow, quickLeaveBtn);
+    makeFloatingDraggable(quickIsland, quickDragGrip);
 
     const settingsModal = document.createElement('div');
     settingsModal.className = 'settings-modal';
@@ -1771,8 +1775,10 @@
     [
       ['g2048', '🎮 2048'],
       ['snake', '🐍 Змійка (Nokia класика)'],
-      ['ttt', '❌⭕ Хрестики-нулики (проти ШІ)'],
-      ['pong', '🏓 Пінг-Понг (проти бота)']
+      ['ttt', '❌⭕ Хрестики-нулики (HARD ШІ)'],
+      ['pong', '🏓 Пінг-Понг (швидкий бот)'],
+      ['mines', '💣 Сапер (7×7)'],
+      ['react', '⚡ Реакція (тест мс)']
     ].forEach(([gk, glbl]) => {
       const row = document.createElement('label');
       row.style.cssText = 'display:flex;align-items:center;gap:7px;cursor:pointer;color:#e2e8f0;';
@@ -2305,9 +2311,13 @@
           chipCornerRow.appendChild(cb);
         });
 
+        const tgChipBlink = makeToggleSwitch('Моргання дисплея Чіпа', cur.chipPetBlink !== false, v => saveUiTheme({ chipPetBlink: v }));
+        const tgChipShake = makeToggleSwitch('Тремтіння при тривозі', cur.chipPetShake !== false, v => saveUiTheme({ chipPetShake: v }));
+        const sChipBlink = makeSlider('Інтервал моргання', 2, 7, Number(cur.chipPetBlinkSec) || 3.5, 'с', v => saveUiTheme({ chipPetBlinkSec: v }));
+
         thBody.append(
           sScale, sOp, sBr, cornerRow, bgRow,
-          chipPetSep, tgChipPet.el, sChipSize, chipCornerRow,
+          chipPetSep, tgChipPet.el, tgChipBlink.el, tgChipShake.el, sChipBlink, sChipSize, chipCornerRow,
           stSep,
           tgImg.el, stImgRow, sStSize, sStOp, sStX, sStY,
           tgAnim.el, stAnimRow, sAnSize, sAnOp, sAnX, sAnY,
@@ -4374,6 +4384,7 @@
       if (STATE.lessonTranscript.length > 600) STATE.lessonTranscript.shift();
     }
     console.debug('[MeetMate] Caption:', line);
+    try { setChipPetMood(/^ви\b|ілля/i.test(line) ? 'talk' : 'listen', 2200); } catch (_) {}
 
     const prevBufLine = STATE.buffer.length >= 2 ? STATE.buffer[STATE.buffer.length - 2].text : '';
     const matches = getMatches(line);
@@ -4687,7 +4698,8 @@
   }
 
   function maybeCaptureSlideForSummary() {
-    if (!CONFIG.AUTO_SEND_LESSON_SUMMARY || !isInActiveCall()) return;
+    if (!CONFIG.AUTO_SEND_LESSON_SUMMARY && !forceOnLeave) return;
+    if (!manual && !forceOnLeave && !isInActiveCall()) return;
     const now = NOW();
     if (now - STATE.lastSlideCaptureAt < CONFIG.SLIDE_CAPTURE_INTERVAL_SEC * 1000) return;
     STATE.lastSlideCaptureAt = now;
@@ -5711,7 +5723,10 @@
     gameScalePct: 100,
     gameOpacityPct: 95,
     gameAutoHideOnCall: true,
-    enabledGames: { g2048: true, snake: true, ttt: true, pong: true }
+    enabledGames: { g2048: true, snake: true, ttt: true, pong: true, mines: true, react: true },
+    chipPetBlink: true,
+    chipPetShake: true,
+    chipPetBlinkSec: 3.5
   };
   function loadUiTheme() {
     try {
@@ -7259,7 +7274,7 @@
     }) || null;
   }
 
-  async function generateAndSendLessonSummary({ manual = false, preCapturedFrame = null } = {}) {
+  async function generateAndSendLessonSummary({ manual = false, forceOnLeave = false, preCapturedFrame = null } = {}) {
     if (STATE.summaryInProgress) return false;
     if (!CONFIG.SEND_TO_GEMINI || !hasAnyAiAccess()) {
       if (manual) setStatus('Не заповнений GEMINI_API_KEY', 'error');
@@ -7365,7 +7380,7 @@
     setStatus('Вимикаю камеру/мікрофон і виходжу…', 'alert');
     try { ensureMicAndCameraOff(true); } catch (_) {}
 
-    const hasSummaryMaterial = STATE.lessonTranscript.length >= 3 || STATE.slideFrames.length >= 1;
+    const hasSummaryMaterial = STATE.lessonTranscript.length >= 1 || STATE.slideFrames.length >= 1 || STATE.buffer.length >= 1;
     if (CONFIG.AUTO_SEND_LESSON_SUMMARY && CONFIG.SUMMARY_ON_LEAVE && !STATE.summarySentForCall && hasSummaryMaterial) {
       const finalFrame = capturePresentationFrame();
       try {
@@ -7377,10 +7392,10 @@
               waitMs += 300;
             }
             if (!STATE.summarySentForCall) {
-              await generateAndSendLessonSummary({ preCapturedFrame: finalFrame });
+              await generateAndSendLessonSummary({ forceOnLeave: true, preCapturedFrame: finalFrame });
             }
           })(),
-          SLEEP(10000)
+          SLEEP(18000)
         ]);
       } catch (_) {}
     }
@@ -8437,7 +8452,7 @@
   // v4.0.0: Reactive Chip Pet + Boss Game 2048 + Secret Cheat Sheet
   // (100% Trusted Types safe — zero .innerHTML, shared via GM_setValue!)
   // =========================================================================
-  function createChipPetSvg(mood) {
+  function createChipPetSvg(mood, screenOff = false) {
     const NS = 'http://www.w3.org/2000/svg';
     const mk = (tag, attrs = {}) => {
       const n = document.createElementNS(NS, tag);
@@ -8445,7 +8460,7 @@
       return n;
     };
     const svg = mk('svg', { viewBox: '0 0 80 80', width: '100%', height: '100%', style: 'display:block;overflow:visible;' });
-    // Copper pins
+    // Subtle copper pins
     for (let i = 0; i < 4; i++) {
       const p = 24 + i * 10;
       svg.append(
@@ -8455,14 +8470,17 @@
         mk('rect', { x: 64, y: p, width: 8, height: 4, rx: 1, fill: '#b47b4e' })
       );
     }
-    // Clean floating chip without arms or legs
-    // Teal silicon chip body
-    const borderCol = mood === 'panic' ? '#f43f5e' : (mood === 'alert' ? '#f59e0b' : '#22d3ee');
+    const borderCol = screenOff ? '#1e293b' : (mood === 'panic' ? '#f43f5e' : (mood === 'alert' ? '#f59e0b' : (mood === 'ok' ? '#10b981' : (mood === 'talk' ? '#38bdf8' : '#22d3ee'))));
+    const screenFill = screenOff ? '#060c14' : '#0b1929';
     svg.append(
       mk('rect', { x: 15, y: 15, width: 50, height: 46, rx: 8, fill: '#0e7490', stroke: '#0f172a', 'stroke-width': 2.5 }),
-      mk('rect', { x: 22, y: 22, width: 36, height: 32, rx: 5, fill: '#0b1929', stroke: borderCol, 'stroke-width': 1.5 })
+      mk('rect', { x: 22, y: 22, width: 36, height: 32, rx: 5, fill: screenFill, stroke: borderCol, 'stroke-width': 1.8 })
     );
-    // Dynamic LED face
+    if (screenOff) {
+      // Genuine display-off blink frame!
+      svg.append(mk('line', { x1: 28, y1: 38, x2: 52, y2: 38, stroke: '#1e3a5f', 'stroke-width': 1.4, 'stroke-linecap': 'round' }));
+      return svg;
+    }
     if (mood === 'sleep') {
       svg.append(
         mk('path', { d: 'M29 36 L36 36 M44 36 L51 36', stroke: '#67e8f9', 'stroke-width': 2.5, 'stroke-linecap': 'round' }),
@@ -8492,6 +8510,16 @@
       const q = mk('text', { x: 60, y: 16, fill: '#fbbf24', 'font-size': 15, 'font-weight': 900, 'font-family': 'sans-serif' });
       q.textContent = '?';
       svg.appendChild(q);
+    } else if (mood === 'ok') {
+      svg.append(
+        mk('path', { d: 'M30 38 L37 45 L51 30', stroke: '#34d399', 'stroke-width': 3.5, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', fill: 'none' })
+      );
+    } else if (mood === 'talk' || mood === 'listen') {
+      const col = mood === 'talk' ? '#38bdf8' : '#a78bfa';
+      const bars = mood === 'talk' ? [12, 20, 14, 22, 10] : [8, 16, 10, 18, 8];
+      bars.forEach((h, i) => {
+        svg.append(mk('rect', { x: 27 + i * 5.8, y: 38 - h / 2, width: 3.6, height: h, rx: 1.5, fill: col }));
+      });
     } else {
       // chill
       svg.append(
@@ -8505,11 +8533,8 @@
 
   function setChipPetMood(mood, tempMs = 0) {
     STATE._chipMood = mood;
-    if (tempMs > 0) {
-      STATE._chipMoodUntil = NOW() + tempMs;
-    } else if (mood === 'chill' || mood === 'sleep') {
-      STATE._chipMoodUntil = 0;
-    }
+    if (tempMs > 0) STATE._chipMoodUntil = NOW() + tempMs;
+    else if (mood === 'chill' || mood === 'sleep') STATE._chipMoodUntil = 0;
     try { applyChipPet(loadUiTheme()); } catch (_) {}
   }
 
@@ -8517,6 +8542,7 @@
     const existing = document.getElementById('meetmate-chip-pet');
     if (!t || !t.chipPetEnabled) {
       if (existing) existing.remove();
+      if (STATE._chipBlinkTimer) { clearInterval(STATE._chipBlinkTimer); STATE._chipBlinkTimer = null; }
       return;
     }
     let el = existing;
@@ -8528,47 +8554,66 @@
     }
     const sz = Math.max(56, Math.min(160, Number(t.chipPetSize) || 88));
     const corner = t.chipPetCorner || 'tl';
-    const posCss = corner === 'tr'
-      ? 'top:16px;right:16px;'
-      : (corner === 'bl' ? 'bottom:16px;left:16px;' : 'top:16px;left:16px;');
+    const posCss = corner === 'tr' ? 'top:16px;right:16px;' : (corner === 'bl' ? 'bottom:16px;left:16px;' : 'top:16px;left:16px;');
     const now = NOW();
     let mood = STATE._chipMood || 'chill';
     if (STATE._chipMoodUntil && now > STATE._chipMoodUntil) {
-      mood = 'chill';
-      STATE._chipMood = 'chill';
-      STATE._chipMoodUntil = 0;
+      mood = 'chill'; STATE._chipMood = 'chill'; STATE._chipMoodUntil = 0;
     } else if (!STATE._chipMoodUntil && STATE.lastCaptionAt && (now - STATE.lastCaptionAt > 90000)) {
       mood = 'sleep';
     }
-    el.style.cssText = `position:fixed;${posCss}width:${sz}px;height:${sz}px;z-index:2147483641;pointer-events:none;user-select:none;filter:drop-shadow(0 4px 10px rgba(0,0,0,0.45));transition:transform .2s ease;`;
-    if (el.dataset.mood !== mood) {
-      el.dataset.mood = mood;
-      el.replaceChildren(createChipPetSvg(mood));
+    const shake = (mood === 'panic' && t.chipPetShake !== false) ? 'translateX(3px)' : 'none';
+    el.style.cssText = `position:fixed;${posCss}width:${sz}px;height:${sz}px;z-index:2147483641;pointer-events:none;user-select:none;filter:drop-shadow(0 4px 10px rgba(0,0,0,0.45));transform:${shake};transition:transform .12s ease;`;
+    const key = `${mood}:${STATE._chipScreenOff ? 1 : 0}`;
+    if (el.dataset.mood !== key) {
+      el.dataset.mood = key;
+      el.replaceChildren(createChipPetSvg(mood, Boolean(STATE._chipScreenOff)));
+    }
+    if (!STATE._chipBlinkTimer && t.chipPetBlink !== false) {
+      const ivMs = Math.max(2000, Math.min(7000, (Number(t.chipPetBlinkSec) || 3.5) * 1000));
+      STATE._chipBlinkTimer = setInterval(() => {
+        const curT = loadUiTheme();
+        if (!curT.chipPetEnabled || curT.chipPetBlink === false) return;
+        STATE._chipScreenOff = true;
+        applyChipPet(curT);
+        setTimeout(() => {
+          STATE._chipScreenOff = false;
+          applyChipPet(loadUiTheme());
+        }, 140);
+      }, ivMs);
     }
   }
 
   function makeFloatingDraggable(win, handle) {
     let dragging = false, sx = 0, sy = 0, ox = 0, oy = 0;
     handle.style.cursor = 'move';
+    handle.style.touchAction = 'none';
+    const onMove = e => {
+      if (!dragging) return;
+      if (e.cancelable) e.preventDefault();
+      const nx = Math.max(4, Math.min(window.innerWidth - 60, ox + (e.clientX - sx)));
+      const ny = Math.max(4, Math.min(window.innerHeight - 40, oy + (e.clientY - sy)));
+      win.style.left = `${nx}px`;
+      win.style.top = `${ny}px`;
+    };
+    const onUp = () => {
+      dragging = false;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
     handle.addEventListener('pointerdown', e => {
       if (e.target && e.target.tagName === 'BUTTON') return;
+      if (e.cancelable) e.preventDefault();
       dragging = true;
       const r = win.getBoundingClientRect();
       sx = e.clientX; sy = e.clientY; ox = r.left; oy = r.top;
       win.style.bottom = 'auto'; win.style.right = 'auto';
       win.style.left = `${ox}px`; win.style.top = `${oy}px`;
-      try { handle.setPointerCapture(e.pointerId); } catch (_) {}
+      window.addEventListener('pointermove', onMove, { passive: false });
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
     });
-    handle.addEventListener('pointermove', e => {
-      if (!dragging) return;
-      const nx = Math.max(4, Math.min(window.innerWidth - 60, ox + (e.clientX - sx)));
-      const ny = Math.max(4, Math.min(window.innerHeight - 40, oy + (e.clientY - sy)));
-      win.style.left = `${nx}px`;
-      win.style.top = `${ny}px`;
-    });
-    const stop = () => { dragging = false; };
-    handle.addEventListener('pointerup', stop);
-    handle.addEventListener('pointercancel', stop);
   }
 
   function hideBossOverlaysInstant() {
@@ -8610,23 +8655,39 @@
     }
     pk = document.createElement('div');
     pk.id = 'meetmate-games-picker';
-    pk.style.cssText = 'position:fixed;bottom:145px;right:18px;width:210px;padding:10px;border-radius:12px;background:rgba(15,23,42,0.94);border:1px solid rgba(56,189,248,0.45);box-shadow:0 12px 32px rgba(0,0,0,0.55);color:#f8fafc;z-index:2147483646;display:flex;flex-direction:column;gap:6px;font-family:system-ui,sans-serif;';
+    // Position cleanly to the LEFT of Пульт so it NEVER overlaps!
+    let leftPx = Math.max(12, window.innerWidth - 430);
+    let topPx = Math.max(60, window.innerHeight - 360);
+    try {
+      const qi = STATE.panel && STATE.panel.shadowRoot ? STATE.panel.shadowRoot.querySelector('.quick-island') : null;
+      if (qi) {
+        const r = qi.getBoundingClientRect();
+        if (r.width > 0) {
+          leftPx = Math.max(10, r.left - 224);
+          topPx = Math.max(16, Math.min(window.innerHeight - 280, r.top));
+        }
+      }
+    } catch (_) {}
+    pk.style.cssText = `position:fixed;left:${leftPx}px;top:${topPx}px;width:214px;padding:10px;border-radius:12px;background:rgba(15,23,42,0.95);border:1px solid rgba(56,189,248,0.5);box-shadow:0 12px 32px rgba(0,0,0,0.6);color:#f8fafc;z-index:2147483647;display:flex;flex-direction:column;gap:6px;font-family:system-ui,sans-serif;`;
     const hdr = document.createElement('div');
     hdr.style.cssText = 'display:flex;justify-content:space-between;align-items:center;font-size:12px;font-weight:800;color:#7dd3fc;';
-    hdr.appendChild(Object.assign(document.createElement('span'), { textContent: '🎮 Обери гру' }));
+    hdr.appendChild(Object.assign(document.createElement('span'), { textContent: '⠿ Обери гру' }));
     const cls = document.createElement('button');
     cls.type = 'button'; cls.textContent = '✕';
     cls.style.cssText = 'border:none;background:rgba(244,63,94,0.22);color:#fecdd3;border-radius:6px;width:22px;height:22px;cursor:pointer;font-weight:800;';
     cls.addEventListener('click', () => { pk.style.display = 'none'; });
     hdr.appendChild(cls);
     pk.appendChild(hdr);
+    makeFloatingDraggable(pk, hdr);
 
-    const enabled = { g2048: true, snake: true, ttt: true, pong: true, ...(loadUiTheme().enabledGames || {}) };
+    const enabled = { g2048: true, snake: true, ttt: true, pong: true, mines: true, react: true, ...(loadUiTheme().enabledGames || {}) };
     const list = [
       ['g2048', '🎮 2048'],
       ['snake', '🐍 Змійка (Nokia)'],
-      ['ttt', '❌⭕ Хрестики-нулики'],
-      ['pong', '🏓 Пінг-Понг']
+      ['ttt', '❌⭕ Хрестики-нулики (HARD)'],
+      ['pong', '🏓 Пінг-Понг'],
+      ['mines', '💣 Сапер (7×7)'],
+      ['react', '⚡ Реакція (мс)']
     ].filter(([k]) => enabled[k] !== false);
 
     if (!list.length) {
@@ -8662,7 +8723,7 @@
 
     const win = document.createElement('div');
     win.id = 'meetmate-boss-game';
-    win.style.cssText = `position:fixed;top:76px;left:24px;width:236px;padding:10px;border-radius:12px;background:rgba(15,23,42,0.94);border:1px solid rgba(56,189,248,0.48);box-shadow:0 12px 32px rgba(0,0,0,0.55);color:#f8fafc;z-index:2147483646;display:flex;flex-direction:column;gap:7px;font-family:system-ui,sans-serif;user-select:none;transform:scale(${sc});transform-origin:top left;opacity:${op};`;
+    win.style.cssText = `position:fixed;top:76px;left:24px;width:244px;padding:10px;border-radius:12px;background:rgba(15,23,42,0.94);border:1px solid rgba(56,189,248,0.48);box-shadow:0 12px 32px rgba(0,0,0,0.55);color:#f8fafc;z-index:2147483646;display:flex;flex-direction:column;gap:7px;font-family:system-ui,sans-serif;user-select:none;transform:scale(${sc});transform-origin:top left;opacity:${op};`;
 
     const hdr = document.createElement('div');
     hdr.style.cssText = 'display:flex;align-items:center;justify-content:space-between;font-size:12px;font-weight:800;color:#7dd3fc;gap:6px;';
@@ -8697,8 +8758,7 @@
       cv.style.cssText = 'width:100%;height:auto;border-radius:8px;background:#020617;border:1px solid rgba(34,211,238,0.25);';
       const ctx = cv.getContext('2d');
       const grid = 13, cell = 16;
-      let snake = [{ x: 6, y: 6 }, { x: 5, y: 6 }];
-      let dir = { x: 1, y: 0 }, nextDir = { x: 1, y: 0 };
+      let snake = [{ x: 6, y: 6 }, { x: 5, y: 6 }], dir = { x: 1, y: 0 }, nextDir = { x: 1, y: 0 };
       let food = { x: 9, y: 6 }, scVal = 0;
       const putFood = () => { food = { x: Math.floor(Math.random() * grid), y: Math.floor(Math.random() * grid) }; };
       const resetSnake = () => { snake = [{ x: 6, y: 6 }, { x: 5, y: 6 }]; dir = { x: 1, y: 0 }; nextDir = { x: 1, y: 0 }; scVal = 0; putFood(); };
@@ -8706,13 +8766,10 @@
         if (!ctx) return;
         ctx.fillStyle = '#020617'; ctx.fillRect(0, 0, cv.width, cv.height);
         ctx.fillStyle = '#f43f5e'; ctx.fillRect(food.x * cell + 2, food.y * cell + 2, cell - 4, cell - 4);
-        snake.forEach((p, idx) => {
-          ctx.fillStyle = idx === 0 ? '#22d3ee' : '#0891b2';
-          ctx.fillRect(p.x * cell + 1, p.y * cell + 1, cell - 2, cell - 2);
-        });
+        snake.forEach((p, idx) => { ctx.fillStyle = idx === 0 ? '#22d3ee' : '#0891b2'; ctx.fillRect(p.x * cell + 1, p.y * cell + 1, cell - 2, cell - 2); });
         scoreLbl.textContent = `🐍 Змійка · ${scVal}`;
       };
-      const tick = () => {
+      const timer = setInterval(() => {
         if (win.style.display === 'none') return;
         dir = nextDir;
         const head = { x: (snake[0].x + dir.x + grid) % grid, y: (snake[0].y + dir.y + grid) % grid };
@@ -8720,8 +8777,7 @@
         snake.unshift(head);
         if (head.x === food.x && head.y === food.y) { scVal++; putFood(); } else snake.pop();
         paint();
-      };
-      const timer = setInterval(tick, 180);
+      }, 165);
       const setD = (x, y) => { if (dir.x === -x && dir.y === -y) return; nextDir = { x, y }; };
       const onKey = e => {
         if (win.style.display === 'none') return;
@@ -8746,16 +8802,42 @@
       paint();
       bodyBox.append(cv, pad);
     } else if (kind === 'ttt') {
-      let cells = Array(9).fill('');
-      let over = false;
-      scoreLbl.textContent = '❌⭕ Хрестики-нулики';
+      // Unbeatable Minimax Tic-Tac-Toe AI!
+      let cells = Array(9).fill(''), over = false;
+      scoreLbl.textContent = '❌⭕ Хрестики-нулики (HARD)';
       const statusEl = document.createElement('div');
       statusEl.style.cssText = 'font-size:11px;color:#cbd5e1;text-align:center;';
-      statusEl.textContent = 'Твій хід (X)';
+      statusEl.textContent = 'Твій хід (X) — бот не прощає помилок!';
       const gridEl = document.createElement('div');
       gridEl.style.cssText = 'display:grid;grid-template-columns:repeat(3,1fr);gap:5px;';
       const wins = [[0,1,2],[3,4,5],[6,7,8],[0,3,6],[1,4,7],[2,5,8],[0,4,8],[2,4,6]];
       const winner = b => { for (const [a,c,d] of wins) if (b[a] && b[a]===b[c] && b[a]===b[d]) return b[a]; return b.includes('') ? '' : 'draw'; };
+      const minimax = (b, isMax) => {
+        const w = winner(b);
+        if (w === 'O') return 10;
+        if (w === 'X') return -10;
+        if (w === 'draw') return 0;
+        let best = isMax ? -99 : 99;
+        for (let i = 0; i < 9; i++) {
+          if (b[i]) continue;
+          b[i] = isMax ? 'O' : 'X';
+          const sc = minimax(b, !isMax);
+          b[i] = '';
+          best = isMax ? Math.max(best, sc) : Math.min(best, sc);
+        }
+        return best;
+      };
+      const bestBotMove = b => {
+        let bestSc = -99, mv = -1;
+        for (let i = 0; i < 9; i++) {
+          if (b[i]) continue;
+          b[i] = 'O';
+          const sc = minimax(b, false);
+          b[i] = '';
+          if (sc > bestSc) { bestSc = sc; mv = i; }
+        }
+        return mv;
+      };
       const drawTtt = () => {
         gridEl.replaceChildren(...cells.map((v, i) => {
           const btn = document.createElement('button');
@@ -8766,13 +8848,13 @@
             cells[i] = 'X';
             let w = winner(cells);
             if (!w) {
-              const empty = cells.map((x, idx) => x ? -1 : idx).filter(idx => idx >= 0);
-              if (empty.length) cells[empty[Math.floor(Math.random() * empty.length)]] = 'O';
+              const mv = bestBotMove(cells);
+              if (mv >= 0) cells[mv] = 'O';
               w = winner(cells);
             }
-            if (w === 'X') { statusEl.textContent = '🎉 Ти виграв!'; over = true; }
-            else if (w === 'O') { statusEl.textContent = '🤖 Бот виграв!'; over = true; }
-            else if (w === 'draw') { statusEl.textContent = '🤝 Нічия!'; over = true; }
+            if (w === 'X') { statusEl.textContent = '🎉 Неймовірно — ти обіграв!'; over = true; }
+            else if (w === 'O') { statusEl.textContent = '🤖 Бот переміг!'; over = true; }
+            else if (w === 'draw') { statusEl.textContent = '🤝 Нічия (достойно!)'; over = true; }
             drawTtt();
           });
           return btn;
@@ -8789,7 +8871,7 @@
       cv.width = 216; cv.height = 170;
       cv.style.cssText = 'width:100%;height:auto;border-radius:8px;background:#020617;border:1px solid rgba(34,211,238,0.25);touch-action:none;';
       const ctx = cv.getContext('2d');
-      let py = 65, by = 65, bx = 108, bcy = 85, vx = 2.6, vy = 2.0, ps = 0, bs = 0;
+      let py = 65, by = 65, bx = 108, bcy = 85, vx = 3.1, vy = 2.2, ps = 0, bs = 0;
       const moveP = e => {
         const r = cv.getBoundingClientRect();
         py = Math.max(0, Math.min(cv.height - 40, ((e.clientY - r.top) / (r.height || 1)) * cv.height - 20));
@@ -8800,23 +8882,112 @@
         if (win.style.display === 'none' || !ctx) return;
         bx += vx; bcy += vy;
         if (bcy < 5 || bcy > cv.height - 5) vy = -vy;
-        by += ((bcy - 20) - by) * 0.1;
+        by += ((bcy - 20) - by) * 0.16; // sharper bot tracking!
         by = Math.max(0, Math.min(cv.height - 40, by));
-        if (bx < 14 && bcy >= py && bcy <= py + 40) vx = Math.abs(vx);
-        if (bx > cv.width - 14 && bcy >= by && bcy <= by + 40) vx = -Math.abs(vx);
-        if (bx < 0) { bs++; bx = cv.width / 2; bcy = cv.height / 2; vx = 2.6; }
-        if (bx > cv.width) { ps++; bx = cv.width / 2; bcy = cv.height / 2; vx = -2.6; }
+        if (bx < 14 && bcy >= py && bcy <= py + 40) { vx = Math.min(5.2, Math.abs(vx) * 1.04); vy += ((bcy - (py + 20)) / 20) * 1.1; }
+        if (bx > cv.width - 14 && bcy >= by && bcy <= by + 40) { vx = -Math.min(5.2, Math.abs(vx) * 1.04); }
+        if (bx < 0) { bs++; bx = cv.width / 2; bcy = cv.height / 2; vx = 3.1; vy = 2.2; }
+        if (bx > cv.width) { ps++; bx = cv.width / 2; bcy = cv.height / 2; vx = -3.1; vy = 2.2; }
         ctx.fillStyle = '#020617'; ctx.fillRect(0, 0, cv.width, cv.height);
         ctx.fillStyle = '#22d3ee'; ctx.fillRect(6, py, 6, 40);
         ctx.fillStyle = '#fb7185'; ctx.fillRect(cv.width - 12, by, 6, 40);
         ctx.fillStyle = '#f8fafc'; ctx.beginPath(); ctx.arc(bx, bcy, 4.5, 0, Math.PI * 2); ctx.fill();
         scoreLbl.textContent = `🏓 ${ps} : ${bs}`;
-      }, 24);
+      }, 22);
       win._cleanup = () => clearInterval(timer);
       const hint = document.createElement('div');
       hint.textContent = 'Води пальцем/мишкою по полю';
       hint.style.cssText = 'font-size:10.5px;color:#94a3b8;text-align:center;';
       bodyBox.append(cv, hint);
+    } else if (kind === 'mines') {
+      const N = 7, MINES = 8;
+      let mines = new Set(), open = new Set(), dead = false;
+      scoreLbl.textContent = `💣 Сапер · ${MINES}`;
+      const gridEl = document.createElement('div');
+      gridEl.style.cssText = 'display:grid;grid-template-columns:repeat(7,1fr);gap:3px;';
+      const initMines = () => {
+        mines = new Set(); open = new Set(); dead = false;
+        while (mines.size < MINES) mines.add(Math.floor(Math.random() * N * N));
+      };
+      const adj = idx => {
+        const r = Math.floor(idx / N), c = idx % N;
+        let cnt = 0;
+        for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
+          const nr = r + dr, nc = c + dc;
+          if (nr >= 0 && nr < N && nc >= 0 && nc < N && mines.has(nr * N + nc)) cnt++;
+        }
+        return cnt;
+      };
+      const reveal = idx => {
+        if (open.has(idx)) return;
+        open.add(idx);
+        if (adj(idx) === 0) {
+          const r = Math.floor(idx / N), c = idx % N;
+          for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
+            const nr = r + dr, nc = c + dc;
+            if (nr >= 0 && nr < N && nc >= 0 && nc < N) reveal(nr * N + nc);
+          }
+        }
+      };
+      const drawMines = () => {
+        const won = open.size === N * N - MINES && !dead;
+        if (dead) scoreLbl.textContent = '💥 БУМ!';
+        else if (won) scoreLbl.textContent = '🎉 Перемога!';
+        else scoreLbl.textContent = `💣 Сапер · ${N * N - MINES - open.size}`;
+        gridEl.replaceChildren(...Array.from({ length: N * N }, (_, i) => {
+          const b = document.createElement('button');
+          b.type = 'button';
+          const isOpen = open.has(i) || (dead && mines.has(i));
+          const cnt = adj(i);
+          b.textContent = isOpen ? (mines.has(i) ? '💣' : (cnt || '')) : '';
+          b.style.cssText = `height:28px;border-radius:4px;border:1px solid rgba(255,255,255,0.14);background:${isOpen ? (mines.has(i) ? '#9f1239' : '#0f172a') : '#334155'};color:${cnt === 1 ? '#38bdf8' : (cnt === 2 ? '#34d399' : '#fbbf24')};font-size:12px;font-weight:800;cursor:pointer;padding:0;`;
+          b.addEventListener('click', () => {
+            if (dead || won || open.has(i)) return;
+            if (mines.has(i)) { dead = true; drawMines(); return; }
+            reveal(i); drawMines();
+          });
+          return b;
+        }));
+      };
+      const rst = document.createElement('button');
+      rst.type = 'button'; rst.textContent = '↺ Нове поле';
+      rst.style.cssText = 'padding:5px;border-radius:6px;border:1px solid rgba(255,255,255,0.18);background:rgba(255,255,255,0.06);color:#cbd5e1;font-size:11px;cursor:pointer;';
+      rst.addEventListener('click', () => { initMines(); drawMines(); });
+      initMines(); drawMines();
+      bodyBox.append(gridEl, rst);
+    } else if (kind === 'react') {
+      let state = 'idle', startTs = 0, timer = null, best = 9999;
+      scoreLbl.textContent = '⚡ Реакція';
+      const pad = document.createElement('button');
+      pad.type = 'button';
+      pad.style.cssText = 'height:140px;border-radius:10px;border:none;font-size:14px;font-weight:800;color:#fff;cursor:pointer;background:#1e3a8a;padding:12px;';
+      pad.textContent = 'Натисни, щоб почати';
+      pad.addEventListener('click', () => {
+        if (state === 'idle') {
+          state = 'wait';
+          pad.style.background = '#b91c1c';
+          pad.textContent = 'Чекай зелений...';
+          timer = setTimeout(() => {
+            state = 'go';
+            startTs = performance.now();
+            pad.style.background = '#16a34a';
+            pad.textContent = 'ТИСНИ!';
+          }, 1200 + Math.random() * 2400);
+        } else if (state === 'wait') {
+          clearTimeout(timer); state = 'idle';
+          pad.style.background = '#d97706';
+          pad.textContent = 'Рано! Спробуй ще';
+        } else if (state === 'go') {
+          const ms = Math.round(performance.now() - startTs);
+          if (ms < best) best = ms;
+          state = 'idle';
+          pad.style.background = '#0284c7';
+          pad.textContent = `${ms} мс! (рекорд: ${best} мс)`;
+          scoreLbl.textContent = `⚡ Реакція · ${best} мс`;
+        }
+      });
+      win._cleanup = () => { if (timer) clearTimeout(timer); };
+      bodyBox.appendChild(pad);
     } else {
       // Classic 2048
       const gridEl = document.createElement('div');
