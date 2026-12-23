@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      4.8.3
+// @version      4.8.4
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -5033,7 +5033,7 @@
             maxOutputTokens: options.maxOutputTokens || 512,
             systemInstruction: options.systemInstruction || ''
           }
-        }, options.fast ? Math.min(options.timeout || 8000, 10000) : Math.max(options.timeout || 15000, 18000));
+        }, imgs.length > 0 ? Math.max(options.timeout || 22000, 25000) : (options.fast ? Math.min(options.timeout || 8000, 10000) : Math.max(options.timeout || 15000, 18000)));
         STATE.lastAiMeta = {
           provider: String(res.provider || '?'),
           ms: Number(res.ms || 0),
@@ -5664,7 +5664,7 @@
     return out;
   }
 
-  function capturePresentationFrame({ maxWidth = 1024, quality = 0.72 } = {}) {
+  function capturePresentationFrame({ maxWidth = 896, quality = 0.65 } = {}) {
     STATE._lastCaptureErr = '';
     if (!CONFIG.CAPTURE_SCREEN_FOR_GEMINI) { STATE._lastCaptureErr = 'вимкнено в налаштуваннях'; return null; }
     try {
