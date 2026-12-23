@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      4.4.0
+// @version      4.5.0
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -1547,7 +1547,16 @@
         b.style.background = on ? 'rgba(56,189,248,0.22)' : 'rgba(255,255,255,0.05)';
       });
     };
-    [['default', 'Стандарт'], ['mono', 'Моно'], ['rounded', 'М’який'], ['compact', 'Компакт'], ['custom', 'Свій']].forEach(([k, lbl]) => {
+    [
+      ['default', 'Стандарт'],
+      ['jetbrains', 'JetBrains Mono'],
+      ['inter', 'Inter'],
+      ['space', 'Space Grotesk'],
+      ['rubik', 'Rubik'],
+      ['press', 'Pixel'],
+      ['mono', 'Mono'],
+      ['custom', 'Свій']
+    ].forEach(([k, lbl]) => {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = 'quick-btn';
@@ -6673,7 +6682,30 @@
             }
           }).catch(() => { STATE._customFontLoading = false; });
         }
+        const gFontLinks = {
+          jetbrains: 'https://fonts.googleapis.com/css2?family=JetBrains+Mono:ital,wght@0,400..800;1,400..800&display=swap',
+          inter: 'https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap',
+          space: 'https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&display=swap',
+          rubik: 'https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;600;700;800&display=swap',
+          press: 'https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap'
+        };
+        const chosenFont = theme.fontFamilyPreset || 'default';
+        if (gFontLinks[chosenFont]) {
+          const linkId = `mm-gfont-${chosenFont}`;
+          if (!document.getElementById(linkId)) {
+            const lk = document.createElement('link');
+            lk.id = linkId;
+            lk.rel = 'stylesheet';
+            lk.href = gFontLinks[chosenFont];
+            document.head.appendChild(lk);
+          }
+        }
         const fontMap = {
+          jetbrains: '"JetBrains Mono", ui-monospace, SFMono-Regular, monospace',
+          inter: '"Inter", system-ui, -apple-system, sans-serif',
+          space: '"Space Grotesk", "Inter", system-ui, sans-serif',
+          rubik: '"Rubik", system-ui, sans-serif',
+          press: '"Press Start 2P", ui-monospace, monospace',
           mono: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
           rounded: '"Trebuchet MS", "Nunito", ui-rounded, system-ui, sans-serif',
           compact: 'system-ui, -apple-system, sans-serif',
