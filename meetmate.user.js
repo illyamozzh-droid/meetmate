@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      4.5.0
+// @version      4.5.1
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -201,8 +201,9 @@
   function isValidMeetUrl(value) {
     try {
       const url = new URL(String(value || '').trim());
-      return url.protocol === 'https:' && url.hostname.toLowerCase() === 'meet.google.com' &&
-        url.username === '' && url.password === '' && url.pathname !== '/';
+      const host = url.hostname.toLowerCase();
+      const okHost = host === 'meet.google.com' || /(?:^|\.)zoom\.us$/i.test(host);
+      return url.protocol === 'https:' && okHost && url.username === '' && url.password === '' && url.pathname !== '/';
     } catch (_) { return false; }
   }
 
@@ -250,14 +251,15 @@
     for (const line of lines) {
       if (line.startsWith('//') || line.startsWith('#')) continue;
 
-      const m = /^([1-7])\s*([ABАВ])?\s+(\d{2}:\d{2})\s*[-–—]\s*(\d{2}:\d{2})\s*\|\s*([^|]+?)\s*(?:\|\s*(https?:\/\/\S+))?$/i.exec(line);
+      const m = /^([1-7])\s*([ABАВБ])?\s+(\d{1,2}:\d{2})\s*[-–—]\s*(\d{1,2}:\d{2})\s*\|\s*([^|]+?)\s*(?:\|\s*(https?:\/\/\S+))?$/i.exec(line);
       if (!m) continue;
       const day = Number(m[1]);
       let week = m[2] ? m[2].toUpperCase() : '';
       if (week === 'А') week = 'A';
-      if (week === 'В') week = 'B';
-      const start = m[3];
-      const end = m[4];
+      if (week === 'В' || week === 'Б') week = 'B';
+      const padT = s => s.length === 4 ? '0' + s : s;
+      const start = padT(m[3]);
+      const end = padT(m[4]);
       const subject = m[5].trim();
       let url = (m[6] || '').trim();
       if (!url && linksMap.size) {
@@ -3167,8 +3169,8 @@
     photoSchedInput.addEventListener('change', async () => {
       const file = photoSchedInput.files && photoSchedInput.files[0];
       if (!file) return;
-      if (!CONFIG.GEMINI_API_KEY) {
-        schedStatus.textContent = 'Спочатку впиши GEMINI_API_KEY у налаштуваннях';
+      if (!hasAnyAiAccess()) {
+        schedStatus.textContent = 'Спочатку підключи Cloud-код у налаштуваннях або впиши GEMINI_API_KEY';
         photoSchedInput.value = '';
         return;
       }
@@ -3183,7 +3185,7 @@
           'Розпізнай шкільний розклад з цього фото.',
           'Поверни ТІЛЬКИ рядки у форматі (по одному уроку на рядок, без заголовків, без ``` і без пояснень):',
           'ДЕНЬ ПОЧАТОК-КІНЕЦЬ | ПРЕДМЕТ | ПОСИЛАННЯ',
-          'Де ДЕНЬ: 1=Пн, 2=Вт, 3=Ср, 4=Чт, 5=Пт (якщо є тижні A/B — пиши 3A або 3B).',
+          'Де ДЕНЬ: 1=Пн, 2=Вт, 3=Ср, 4=Чт, 5=Пт. Якщо на фото є тижні A/B (або А/Б, чисельник/знаменник, парний/непарний, верхній/нижній) — ОБОВ’ЯЗКОВО пиши 1A/1B, 2A/2B, 3A/3B...!',
           'Час указуй ЛИШЕ якщо він чітко видно на фото. НІКОЛИ не вигадуй час, тривалість або день. Якщо час не видно — пропусти цей урок і вкажи його в окремому списку NEEDS_MANUAL_CHECK після рядків.',
           'Підбери ПОСИЛАННЯ зі списку нижче за назвою предмета:',
           linksText || '(список посилань порожній)',
@@ -3192,7 +3194,7 @@
         const reply = await askGemini(prompt, img, { thinkingLevel: 'medium', maxOutputTokens: 2000, timeout: 35000 });
         if (reply) {
           const clean = reply.replace(/```[a-z]*|```/gi, '').trim();
-          schedArea.value = clean.split(/\r?\n/).filter(line => /^[1-7]\s*[ABАВ]?\s+\d{2}:\d{2}/i.test(line.trim())).join('\n');
+          schedArea.value = clean.split(/\r?\n/).filter(line => /^[1-7]\s*[ABАВБ]?\s+\d{1,2}:\d{2}/i.test(line.trim())).join('\n');
           const count = parseScheduleEditorText(clean, parseSubjectLinksText(linksText)).length;
           schedStatus.textContent = `Розпізнано валідних уроків: ${count}. Перевір фото: уроки з нечітким часом не додані. Потім натисни «Зберегти розклад».`;
         } else {
