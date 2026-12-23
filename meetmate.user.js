@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      4.8.6
+// @version      5.0.0
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -3194,6 +3194,235 @@
     widePcRow.append(widePcLbl, widePcTrack);
 
     settingsCard.append(widePcRow, settingsActions);
+
+    // === Settings Hub v5.0.0: 6 clean tabs + live search + Top/Left nav switcher ===
+    (() => {
+      const NAV_KEY = 'meetmate_settings_nav_mode_v1';
+      const getNavMode = () => {
+        try {
+          const v = (typeof GM_getValue === 'function') ? GM_getValue(NAV_KEY, '') : localStorage.getItem(NAV_KEY);
+          return v === 'side' ? 'side' : 'top';
+        } catch (_) { return 'top'; }
+      };
+      const setNavMode = (mode) => {
+        const m = mode === 'side' ? 'side' : 'top';
+        try {
+          if (typeof GM_setValue === 'function') GM_setValue(NAV_KEY, m);
+          try { localStorage.setItem(NAV_KEY, m); } catch (_) {}
+        } catch (_) {}
+        return m;
+      };
+
+      // Locate appearance <details> that was appended via IIFE
+      const thDetailsEl = [...settingsCard.querySelectorAll('details')].find(d => {
+        const s = d.querySelector('summary');
+        return s && /Зовнішній вигляд/i.test(s.textContent || '');
+      }) || null;
+
+      // Expand key single-level accordions so users can explore cleanly
+      for (const det of [thDetailsEl, hkDetails, extrasDetails]) {
+        if (det && det.tagName === 'DETAILS') det.open = true;
+      }
+
+      // Build Hub wrapper
+      const hub = document.createElement('div');
+      hub.className = 'mm-span-full mm-s-hub';
+      hub.style.cssText = 'display:flex;flex-direction:column;gap:8px;width:100%;min-height:0;';
+
+      // Top bar: Search + Nav layout toggle (Top Tabs / Left Sidebar)
+      const topBar = document.createElement('div');
+      topBar.style.cssText = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;';
+
+      const searchInput = document.createElement('input');
+      searchInput.type = 'search';
+      searchInput.placeholder = '🔍 Пошук налаштувань (шрифт, гіф, мік, клавіші…)';
+      searchInput.style.cssText = 'flex:1;min-width:170px;padding:7px 10px;border-radius:9px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.85);color:#f1f5f9;font-size:12px;outline:none;';
+
+      const navSwitch = document.createElement('div');
+      navSwitch.style.cssText = 'display:flex;gap:3px;padding:2px;border-radius:9px;background:rgba(15,23,42,0.75);border:1px solid rgba(148,163,184,0.22);';
+      const btnTop = document.createElement('button');
+      btnTop.type = 'button';
+      btnTop.textContent = '⬒ Зверху';
+      btnTop.title = 'Горизонтальні вкладки зверху';
+      const btnSide = document.createElement('button');
+      btnSide.type = 'button';
+      btnSide.textContent = '◧ Зліва';
+      btnSide.title = 'Бокове меню зліва';
+      for (const b of [btnTop, btnSide]) {
+        b.style.cssText = 'border:none;border-radius:7px;padding:5px 8px;font-size:11px;font-weight:700;cursor:pointer;color:#94a3b8;background:transparent;';
+      }
+      navSwitch.append(btnTop, btnSide);
+      topBar.append(searchInput, navSwitch);
+
+      // Layout shell holding Nav + Content
+      const shell = document.createElement('div');
+      shell.style.cssText = 'display:flex;gap:10px;width:100%;min-height:0;';
+
+      const nav = document.createElement('div');
+      nav.className = 'mm-s-nav';
+      const content = document.createElement('div');
+      content.className = 'mm-s-content';
+      content.style.cssText = 'flex:1;min-width:0;display:flex;flex-direction:column;gap:8px;max-height:58vh;overflow-y:auto;padding-right:2px;';
+
+      const tabDefs = [
+        ['general', '⚡ Основне'],
+        ['look', '🎨 Вигляд'],
+        ['chip', '🤖 Чіп і Ігри'],
+        ['keys', '⌨ Клавіші'],
+        ['sched', '📅 Розклад'],
+        ['sys', '🔧 Система']
+      ];
+      const panes = {};
+      const tabBtns = {};
+
+      for (const [id, label] of tabDefs) {
+        const pane = document.createElement('div');
+        pane.dataset.tab = id;
+        pane.style.cssText = 'display:none;flex-direction:column;gap:8px;';
+        panes[id] = pane;
+        content.appendChild(pane);
+
+        const tb = document.createElement('button');
+        tb.type = 'button';
+        tb.textContent = label;
+        tb.dataset.tab = id;
+        tb.style.cssText = 'border:1px solid rgba(148,163,184,0.2);border-radius:8px;padding:6px 10px;font-size:11.5px;font-weight:700;cursor:pointer;color:#cbd5e1;background:rgba(15,23,42,0.65);text-align:left;white-space:nowrap;';
+        tabBtns[id] = tb;
+        nav.appendChild(tb);
+      }
+
+      // Move existing elements (preserves all listeners & saved bindings!)
+      const moveTo = (tabId, ...els) => {
+        const pane = panes[tabId];
+        for (const el of els) {
+          if (el && el.nodeType === 1) {
+            el.dataset.mmTab = tabId;
+            pane.appendChild(el);
+          }
+        }
+      };
+
+      // Make proPanel transparent/headless since its cards are distributed by category
+      proPanel.style.display = 'none';
+
+      moveTo('general',
+        fAppName.wrap, modeSwitchWrap, cardIslandModes,
+        fName.wrap, fTriggers.wrap, autoTrigBtn,
+        fSilence.wrap, fLobby.wrap, autoLeaveRow, pcModeRow, widePcRow
+      );
+      moveTo('look', skinRow, cardStyle, cardLayout, thDetailsEl);
+      moveTo('chip', cardChip, extrasDetails, cardTrail);
+      moveTo('keys', hkDetails, cardHkOverlay);
+
+      // Schedule quick card inside Розклад tab
+      const schedJumpCard = document.createElement('div');
+      schedJumpCard.style.cssText = 'display:flex;flex-direction:column;gap:8px;padding:12px;border-radius:10px;border:1px solid rgba(56,189,248,0.25);background:rgba(15,23,42,0.6);font-size:12px;';
+      const schedJumpTitle = document.createElement('div');
+      schedJumpTitle.style.cssText = 'font-weight:700;color:#e0f2fe;';
+      schedJumpTitle.textContent = '📅 Редактор розкладу, фото та тижні A / B';
+      const schedJumpText = document.createElement('div');
+      schedJumpText.style.cssText = 'opacity:.82;line-height:1.4;';
+      schedJumpText.textContent = 'Відкрий повний редактор, щоб розпізнати фото розкладу через AI, налаштувати чергування тижнів A/B або імпортувати JSON/TXT/ICS.';
+      const schedJumpBtn = document.createElement('button');
+      schedJumpBtn.type = 'button';
+      schedJumpBtn.className = 'quick-btn';
+      schedJumpBtn.textContent = '📅 Відкрити розклад';
+      schedJumpBtn.style.cssText = 'padding:8px 12px;font-weight:700;';
+      schedJumpBtn.addEventListener('click', () => {
+        settingsModal.classList.remove('open');
+        if (typeof openScheduleModal === 'function') openScheduleModal();
+        else if (typeof schedModal !== 'undefined' && schedModal) schedModal.classList.add('open');
+      });
+      schedJumpCard.append(schedJumpTitle, schedJumpText, schedJumpBtn);
+      moveTo('sched', schedJumpCard);
+
+      moveTo('sys',
+        fCloudUrl.wrap, fPairCode.wrap, pairBtn, revokeBtn,
+        cardLogic, cardVad, cardSnd, cardProf, advKeysDetails
+      );
+
+      // Apply Top vs Left sidebar navigation layout
+      let currentTab = 'general';
+      const applyNavLayout = (mode) => {
+        const isSide = mode === 'side';
+        btnTop.style.background = !isSide ? 'rgba(59,130,246,0.38)' : 'transparent';
+        btnTop.style.color = !isSide ? '#eff6ff' : '#94a3b8';
+        btnSide.style.background = isSide ? 'rgba(59,130,246,0.38)' : 'transparent';
+        btnSide.style.color = isSide ? '#eff6ff' : '#94a3b8';
+        if (isSide) {
+          shell.style.flexDirection = 'row';
+          nav.style.cssText = 'display:flex;flex-direction:column;gap:5px;min-width:128px;max-width:138px;flex-shrink:0;overflow-y:auto;';
+          Object.values(tabBtns).forEach(b => { b.style.textAlign = 'left'; b.style.width = '100%'; });
+        } else {
+          shell.style.flexDirection = 'column';
+          nav.style.cssText = 'display:flex;flex-direction:row;gap:5px;overflow-x:auto;padding-bottom:3px;flex-shrink:0;';
+          Object.values(tabBtns).forEach(b => { b.style.textAlign = 'center'; b.style.width = 'auto'; });
+        }
+      };
+
+      const selectTab = (tabId) => {
+        currentTab = tabId;
+        const searching = Boolean(searchInput.value.trim());
+        for (const [id, pane] of Object.entries(panes)) {
+          pane.style.display = searching ? 'flex' : (id === tabId ? 'flex' : 'none');
+        }
+        for (const [id, tb] of Object.entries(tabBtns)) {
+          const active = !searching && id === tabId;
+          tb.style.background = active ? 'rgba(14,165,233,0.34)' : 'rgba(15,23,42,0.65)';
+          tb.style.borderColor = active ? '#38bdf8' : 'rgba(148,163,184,0.2)';
+          tb.style.color = active ? '#f0f9ff' : '#cbd5e1';
+        }
+      };
+
+      // Live search across ALL tabs simultaneously
+      const applySearch = () => {
+        const q = searchInput.value.trim().toLocaleLowerCase('uk-UA');
+        if (!q) {
+          for (const pane of Object.values(panes)) {
+            for (const child of [...pane.children]) child.style.display = '';
+          }
+          selectTab(currentTab);
+          return;
+        }
+        for (const pane of Object.values(panes)) {
+          pane.style.display = 'flex';
+          for (const child of [...pane.children]) {
+            const txt = (child.textContent || '').toLocaleLowerCase('uk-UA');
+            child.style.display = txt.includes(q) ? '' : 'none';
+          }
+        }
+        for (const tb of Object.values(tabBtns)) {
+          tb.style.background = 'rgba(15,23,42,0.45)';
+          tb.style.borderColor = 'rgba(148,163,184,0.14)';
+          tb.style.color = '#64748b';
+        }
+      };
+
+      searchInput.addEventListener('input', applySearch);
+      btnTop.addEventListener('click', () => applyNavLayout(setNavMode('top')));
+      btnSide.addEventListener('click', () => applyNavLayout(setNavMode('side')));
+      for (const [id, tb] of Object.entries(tabBtns)) {
+        tb.addEventListener('click', () => {
+          searchInput.value = '';
+          applySearch();
+          selectTab(id);
+        });
+      }
+
+      // Override applySettingsModeUi so switching Simple/Advanced doesn't re-show empty proPanel wrapper
+      modeSimpleBtn.addEventListener('click', () => { proPanel.style.display = 'none'; });
+      modeAdvBtn.addEventListener('click', () => { proPanel.style.display = 'none'; });
+
+      // Ensure settingsCard spans cleanly and keeps header + hub + footer actions pinned
+      shell.append(nav, content);
+      hub.append(topBar, shell);
+      settingsCard.insertBefore(hub, settingsActions);
+      applyNavLayout(getNavMode());
+      selectTab('general');
+      settingsCard.style.maxWidth = '720px';
+      settingsCard.style.width = 'min(94vw, 720px)';
+    })();
+
     settingsModal.appendChild(settingsCard);
 
     const schedModal = document.createElement('div');
