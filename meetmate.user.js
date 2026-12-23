@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      4.8.2
+// @version      4.8.3
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -5620,32 +5620,73 @@
     }
   }
 
+  function collectMediaSourcesDeep(root, stats, out = []) {
+    if (!root || typeof root.querySelectorAll !== 'function') return out;
+    const nodes = root.querySelectorAll('video, canvas, img');
+    for (const el of nodes) {
+      if (!el || (el.closest && el.closest('#meet-ua-helper-host'))) continue;
+      if (el.tagName === 'VIDEO') {
+        stats.v++;
+        if (el.readyState >= 1 && el.videoWidth > 0 && el.videoHeight > 0) {
+          const r = el.getBoundingClientRect();
+          if (r.width >= 180 && r.height >= 110) out.push(el);
+        }
+      } else if (el.tagName === 'CANVAS') {
+        stats.c++;
+        if (el.width >= 180 && el.height >= 110) {
+          const r = el.getBoundingClientRect();
+          if (r.width >= 180 && r.height >= 110) out.push(el);
+        }
+      } else if (el.tagName === 'IMG') {
+        const r = el.getBoundingClientRect();
+        if (el.complete && el.naturalWidth >= 420 && el.naturalHeight >= 260 && r.width >= 320 && r.height >= 200) {
+          stats.i++;
+          out.push(el);
+        }
+      }
+    }
+    const allEls = root.querySelectorAll('*');
+    for (const el of allEls) {
+      if (el.id === 'meet-ua-helper-host') continue;
+      if (el.shadowRoot) {
+        stats.sr++;
+        collectMediaSourcesDeep(el.shadowRoot, stats, out);
+      }
+      if (el.tagName === 'IFRAME') {
+        stats.ifr++;
+        try {
+          if (el.contentDocument) collectMediaSourcesDeep(el.contentDocument, stats, out);
+        } catch (_) {
+          stats.xifr++;
+        }
+      }
+    }
+    return out;
+  }
+
   function capturePresentationFrame({ maxWidth = 1024, quality = 0.72 } = {}) {
     STATE._lastCaptureErr = '';
     if (!CONFIG.CAPTURE_SCREEN_FOR_GEMINI) { STATE._lastCaptureErr = 'вимкнено в налаштуваннях'; return null; }
     try {
-      // Support BOTH <video> (Google Meet / Zoom video share) AND <canvas> (Zoom WebAssembly screen share!)
-      const sources = [...document.querySelectorAll('video, canvas')].filter(el => {
-        if (!el || el.closest('#meet-ua-helper-host')) return false;
-        const isVideo = el.tagName === 'VIDEO';
-        if (isVideo) {
-          if (el.readyState < 2 || !el.videoWidth || !el.videoHeight) return false;
-        } else {
-          if (!el.width || !el.height || el.width < 220 || el.height < 140) return false;
-        }
-        const rect = el.getBoundingClientRect();
-        return rect.width >= 200 && rect.height >= 120;
-      });
-      if (!sources.length) { STATE._lastCaptureErr = 'немає video/canvas'; return null; }
+      // Search deep across Shadow DOM and same-origin iframes (Zoom Web Client!)
+      const stats = { v: 0, c: 0, i: 0, sr: 0, ifr: 0, xifr: 0 };
+      const sources = collectMediaSourcesDeep(document, stats);
+      if (!sources.length) {
+        STATE._lastCaptureErr = `немає video/canvas (v:${stats.v} c:${stats.c} i:${stats.i} sr:${stats.sr} if:${stats.ifr}/${stats.xifr})`;
+        return null;
+      }
 
+      // Prefer VIDEO & CANVAS over large IMG snapshots
       sources.sort((a, b) => {
+        const rank = el => el.tagName === 'IMG' ? 0 : 1;
+        if (rank(b) !== rank(a)) return rank(b) - rank(a);
         const ra = a.getBoundingClientRect();
         const rb = b.getBoundingClientRect();
         return (rb.width * rb.height) - (ra.width * ra.height);
       });
       const target = sources[0];
-      const srcW = target.tagName === 'VIDEO' ? target.videoWidth : target.width;
-      const srcH = target.tagName === 'VIDEO' ? target.videoHeight : target.height;
+      const srcW = target.tagName === 'VIDEO' ? target.videoWidth : (target.tagName === 'IMG' ? target.naturalWidth : target.width);
+      const srcH = target.tagName === 'VIDEO' ? target.videoHeight : (target.tagName === 'IMG' ? target.naturalHeight : target.height);
       const scale = srcW > maxWidth ? maxWidth / srcW : 1;
       const canvas = document.createElement('canvas');
       canvas.width = Math.max(1, Math.round(srcW * scale));
