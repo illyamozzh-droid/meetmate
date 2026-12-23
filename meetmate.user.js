@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      4.8.5
+// @version      4.8.6
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -7739,58 +7739,56 @@
     const detailEl = hud.querySelector('#mm-hud-detail');
     if (detailEl) { detailEl.textContent = ''; detailEl.style.display = 'none'; }
 
-    const fastPrompt = [
-      'Дай максимально КОРОТКУ, точну відповідь (1 речення) на наступне запитання або наступний приклад.',
-      frame ? 'ОБОВ’ЯЗКОВО перевір скріншот екрана на наявність будь-яких завдань, прикладів, запитань або тестів (А/Б/В/Г/Д). Якщо завдання видно на екрані — дай точну відповідь саме на нього (навіть якщо субтитри порожні або про інше). Якщо на екрані завдань немає — відповідай за субтитрами.' : '',
-      'Останні субтитри:',
-      freshContext
+    const unifiedPrompt = [
+      frame ? 'ОБОВ’ЯЗКОВО перевір скріншот екрана на наявність будь-яких завдань, графіків, прикладів, запитань або тестів (А/Б/В/Г/Д). Якщо завдання видно на екрані — розв’язуй саме його (навіть якщо субтитри порожні або про інше). Якщо на екрані завдань немає — відповідай за субтитрами.' : '',
+      'Формат відповіді (СТРОГО, БЕЗ LaTeX, лише символи Unicode типу λ, Δ, ×, ², Q₁, Q₂):',
+      'ПОЯСНЕННЯ: 2–3 короткі кроки, як розв’язати задачу / прочитати графік (спочатку ОБЧИСЛИ й перевір числа, НЕ хапай першу цифру з субтитрів!).',
+      'ВІДПОВІДЬ: 1 рядок із короткою дією та точною відповіддю (наприклад: «196 − 92 = 104 с → В (104 с)»).',
+      freshContext ? `Останні субтитри:\n${freshContext}` : ''
     ].filter(Boolean).join('\n\n');
 
-    const fastPromise = askGemini(fastPrompt, frame, {
+    const reply = await askGemini(unifiedPrompt, frame, {
       thinkingLevel: 'low',
-      maxOutputTokens: 180,
-      timeout: 5500
-    });
-    const detailPromise = askGemini([
-      'Коротко поясни крок за кроком (2–4 речення), як отримати цю відповідь.',
-      freshContext
-    ].join('\n\n'), frame, {
-      thinkingLevel: 'low',
-      maxOutputTokens: 420,
-      timeout: 12000
+      maxOutputTokens: 380,
+      timeout: 22000,
+      systemInstruction: 'Ти уважний репетитор. Спочатку виконай короткий розрахунок у ПОЯСНЕННЯ, і лише потім виведи точну ВІДПОВІДЬ. БЕЗ Markdown і БЕЗ LaTeX.'
     });
 
-    const fastReply = await fastPromise;
-    if (fastReply) {
-      const pretty = cleanReadableText(fastReply.slice(0, CONFIG.AI_REPLY_MAX_CHARS));
-      showQuickHud({ fastText: pretty });
-      if (CONFIG.SEND_AI_REPLY_TO_TELEGRAM) {
-        STATE.replyDraftSeq = (STATE.replyDraftSeq || 0) + 1;
-        const draftId = String(STATE.replyDraftSeq);
-        STATE.replyDrafts.set(draftId, pretty);
-        STATE.pendingRollCallText = pretty;
-        STATE.pendingRollCallCreatedAt = NOW();
-        await sendTelegram(`⚡ Швидка відповідь (далі):\n${pretty}`, {
-          reply_markup: {
-            inline_keyboard: [
-              [
-                { text: '✅ Відправити', callback_data: `rc_send:${draftId}` },
-                { text: '❌ Не надсилати', callback_data: `rc_skip:${draftId}` }
-              ],
-              [{ text: '✏️ Змінити текст', callback_data: `rc_edit:${draftId}` }]
-            ]
-          }
-        });
-      }
-    } else {
-      showQuickHud({ fastText: 'Не вдалося швидко вирішити — натисни ще раз.' });
+    if (!reply) {
+      showQuickHud({ fastText: 'Не вдалося вирішити — спробуй ще раз.' });
+      return;
     }
 
-    const detail = await detailPromise;
-    if (detail) {
-      const cleanDetail = cleanReadableText(detail);
-      showQuickHud({ detailText: '📖 ' + cleanDetail });
-      if (CONFIG.SEND_AI_REPLY_TO_TELEGRAM) {
+    const cleaned = cleanReadableText(reply);
+    const ansMatch = cleaned.match(/ВІДПОВІДЬ\s*:\s*([^\n]+)/i);
+    const expMatch = cleaned.match(/ПОЯСНЕННЯ\s*:\s*([\s\S]*?)(?=ВІДПОВІДЬ\s*:|$)/i);
+    const pretty = (ansMatch ? ansMatch[1].trim() : cleaned.split('\n').filter(Boolean).slice(-1)[0] || cleaned).slice(0, CONFIG.AI_REPLY_MAX_CHARS);
+    const cleanDetail = expMatch ? expMatch[1].trim() : '';
+
+    showQuickHud({
+      fastText: pretty,
+      detailText: cleanDetail && cleanDetail !== pretty ? ('📖 ' + cleanDetail) : ''
+    });
+    setStatus('HUD: відповідь готова', 'active');
+
+    if (CONFIG.SEND_AI_REPLY_TO_TELEGRAM) {
+      STATE.replyDraftSeq = (STATE.replyDraftSeq || 0) + 1;
+      const draftId = String(STATE.replyDraftSeq);
+      STATE.replyDrafts.set(draftId, pretty);
+      STATE.pendingRollCallText = pretty;
+      STATE.pendingRollCallCreatedAt = NOW();
+      await sendTelegram(`⚡ Швидка відповідь (далі):\n${pretty}`, {
+        reply_markup: {
+          inline_keyboard: [
+            [
+              { text: '✅ Відправити', callback_data: `rc_send:${draftId}` },
+              { text: '❌ Не надсилати', callback_data: `rc_skip:${draftId}` }
+            ],
+            [{ text: '✏️ Змінити текст', callback_data: `rc_edit:${draftId}` }]
+          ]
+        }
+      });
+      if (cleanDetail && cleanDetail !== pretty) {
         await sendTelegram(`📖 Детальніше:\n${cleanDetail}`);
       }
     }
