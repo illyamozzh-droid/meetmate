@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      5.0.0
+// @version      5.0.1
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -148,7 +148,7 @@
     const pet = document.getElementById('meetmate-chip-pet');
     if (pet) pet.style.visibility = quiet ? 'hidden' : '';
     if (STATE.panel && !STATE._userExpandedInQuiet) {
-      STATE.panel.style.opacity = quiet ? '0.45' : '';
+      STATE.panel.style.opacity = quiet ? '0.92' : '';
     }
   }
 
@@ -3419,8 +3419,17 @@
       settingsCard.insertBefore(hub, settingsActions);
       applyNavLayout(getNavMode());
       selectTab('general');
-      settingsCard.style.maxWidth = '720px';
-      settingsCard.style.width = 'min(94vw, 720px)';
+      settingsCard.style.setProperty('background', 'rgba(11, 16, 28, 0.96)', 'important');
+      settingsCard.style.setProperty('color', '#f1f5f9', 'important');
+      settingsCard.style.setProperty('display', 'flex', 'important');
+      settingsCard.style.setProperty('flex-direction', 'column', 'important');
+      settingsCard.style.setProperty('gap', '10px', 'important');
+      settingsCard.style.setProperty('opacity', '1', 'important');
+      settingsCard.style.setProperty('border', '1px solid rgba(148, 163, 184, 0.30)', 'important');
+      settingsCard.style.setProperty('box-shadow', '0 20px 60px rgba(0, 0, 0, 0.65)', 'important');
+      settingsCard.style.setProperty('max-width', '760px', 'important');
+      settingsCard.style.setProperty('width', 'min(94vw, 760px)', 'important');
+      settingsCard.style.setProperty('max-height', '88vh', 'important');
     })();
 
     settingsModal.appendChild(settingsCard);
