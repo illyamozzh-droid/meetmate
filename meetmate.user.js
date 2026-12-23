@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      4.8.0
+// @version      4.8.2
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -5621,7 +5621,8 @@
   }
 
   function capturePresentationFrame({ maxWidth = 1024, quality = 0.72 } = {}) {
-    if (!CONFIG.CAPTURE_SCREEN_FOR_GEMINI) return null;
+    STATE._lastCaptureErr = '';
+    if (!CONFIG.CAPTURE_SCREEN_FOR_GEMINI) { STATE._lastCaptureErr = 'вимкнено в налаштуваннях'; return null; }
     try {
       // Support BOTH <video> (Google Meet / Zoom video share) AND <canvas> (Zoom WebAssembly screen share!)
       const sources = [...document.querySelectorAll('video, canvas')].filter(el => {
@@ -5635,7 +5636,7 @@
         const rect = el.getBoundingClientRect();
         return rect.width >= 200 && rect.height >= 120;
       });
-      if (!sources.length) return null;
+      if (!sources.length) { STATE._lastCaptureErr = 'немає video/canvas'; return null; }
 
       sources.sort((a, b) => {
         const ra = a.getBoundingClientRect();
@@ -5657,6 +5658,7 @@
       if (!base64) return null;
       return { base64, mimeType: 'image/jpeg', width: canvas.width, height: canvas.height, kind: target.tagName };
     } catch (error) {
+      STATE._lastCaptureErr = (error && error.name === 'SecurityError') ? 'canvas заблокований (CORS)' : 'помилка захоплення';
       console.warn('[MeetMate] Screen capture:', error);
       return null;
     }
@@ -7613,10 +7615,17 @@
   }
 
   async function runQuickHudExplain() {
-    const freshContext = STATE.buffer.slice(-8).map(i => i.text).join('\n').slice(-CONFIG.MAX_CONTEXT_CHARS);
+    const freshContext = STATE.buffer.slice(-8).map(i => i.text).join('\n').slice(-CONFIG.MAX_CONTEXT_CHARS).trim();
     const frame = await Promise.resolve(capturePresentationFrame()).catch(() => null);
+    if (!frame && !freshContext) {
+      showQuickHud({
+        sourceLabel: `Немає даних (${STATE._lastCaptureErr || 'порожньо'})`,
+        detailText: 'Не бачу ані трансляції екрана, ані субтитрів. Відкрий дзвінок або дочекайся репліки.'
+      });
+      return;
+    }
     showQuickHud({
-      sourceLabel: frame ? 'Екран + субтитри' : 'Субтитри',
+      sourceLabel: frame ? `📸 Екран (${frame.kind} ${frame.width}×${frame.height})${freshContext ? ' + субтитри' : ''}` : `📝 Лише субтитри (${STATE._lastCaptureErr || 'екран не знайдено'})`,
       detailText: '⏳ Готую пояснення…'
     });
     const prompt = [
@@ -7643,10 +7652,18 @@
   }
 
   async function runQuickHudSolveNext() {
-    const freshContext = STATE.buffer.slice(-8).map(i => i.text).join('\n').slice(-CONFIG.MAX_CONTEXT_CHARS);
+    const freshContext = STATE.buffer.slice(-8).map(i => i.text).join('\n').slice(-CONFIG.MAX_CONTEXT_CHARS).trim();
     const frame = await Promise.resolve(capturePresentationFrame()).catch(() => null);
+    if (!frame && !freshContext) {
+      showQuickHud({
+        sourceLabel: `Немає даних (${STATE._lastCaptureErr || 'порожньо'})`,
+        fastText: 'Не бачу ані трансляції екрана, ані субтитрів.',
+        detailText: ''
+      });
+      return;
+    }
     showQuickHud({
-      sourceLabel: frame ? 'Екран + субтитри' : 'Субтитри',
+      sourceLabel: frame ? `📸 Екран (${frame.kind} ${frame.width}×${frame.height})${freshContext ? ' + субтитри' : ''}` : `📝 Лише субтитри (${STATE._lastCaptureErr || 'екран не знайдено'})`,
       fastText: '⚡ Вирішую наступний приклад…',
       detailText: ''
     });
@@ -9100,10 +9117,14 @@
   function findMicControlButton() {
     if (IS_ZOOM) {
       const zRoot = document.querySelector('#wc-footer, .footer__btns-container') || document;
-      const candidates = [...zRoot.querySelectorAll('button.join-audio-container__btn, button[aria-label*="mute my microphone" i], button[aria-label*="unmute my microphone" i], button[aria-label*="выключить звук" i], button[aria-label*="включить звук" i], button[aria-label*="вимкнути звук" i], button[aria-label*="увімкнути звук" i]')];
-      const zMic = candidates.find(isRealZoomToggleButton);
-      if (zMic) return zMic;
-      return null;
+      const allBtns = [...zRoot.querySelectorAll('button.join-audio-container__btn, button[class*="join-audio"], button[aria-label], button[title]')];
+      const zMic = allBtns.find(b => {
+        if (!isRealZoomToggleButton(b)) return false;
+        if (b.classList && b.classList.contains('join-audio-container__btn')) return true;
+        const lbl = normalizeText(`${b.getAttribute('aria-label') || ''} ${b.getAttribute('title') || ''} ${b.innerText || ''}`).toLocaleLowerCase('uk-UA');
+        return /(mute my microphone|unmute my microphone|mute my audio|unmute my audio|\bmute\b|\bunmute\b|выключить звук|включить звук|выкл\.? звук|вкл\.? звук|выключить микрофон|включить микрофон|выкл\.? микрофон|вкл\.? микрофон|вимкнути звук|увімкнути звук|вимк\.? звук|увімк\.? звук|вимкнути мікрофон|увімкнути мікрофон|вимк\.? мікрофон|увімк\.? мікрофон)/i.test(lbl);
+      });
+      return zMic || null;
     }
     return findMeetToggleControl(
       /(turn on microphone|turn off microphone|увімкнути мікрофон|вимкнути мікрофон|увімк\.? мікрофон|вимк\.? мікрофон|включить микрофон|выключить микрофон|отключить микрофон|mute microphone|unmute microphone|ctrl\s*\+\s*d)/i
@@ -9113,10 +9134,14 @@
   function findCameraControlButton() {
     if (IS_ZOOM) {
       const zRoot = document.querySelector('#wc-footer, .footer__btns-container') || document;
-      const candidates = [...zRoot.querySelectorAll('button.send-video-container__btn, button[aria-label*="start my video" i], button[aria-label*="stop my video" i], button[aria-label*="остановить видео" i], button[aria-label*="включить видео" i], button[aria-label*="зупинити відео" i], button[aria-label*="увімкнути відео" i]')];
-      const zCam = candidates.find(isRealZoomToggleButton);
-      if (zCam) return zCam;
-      return null;
+      const allBtns = [...zRoot.querySelectorAll('button.send-video-container__btn, button[class*="send-video"], button[aria-label], button[title]')];
+      const zCam = allBtns.find(b => {
+        if (!isRealZoomToggleButton(b)) return false;
+        if (b.classList && b.classList.contains('send-video-container__btn')) return true;
+        const lbl = normalizeText(`${b.getAttribute('aria-label') || ''} ${b.getAttribute('title') || ''} ${b.innerText || ''}`).toLocaleLowerCase('uk-UA');
+        return /(start my video|stop my video|start video|stop video|остановить видео|включить видео|выключить видео|выкл\.? видео|вкл\.? видео|зупинити відео|увімкнути відео|вимкнути відео|вимк\.? відео|увімк\.? відео)/i.test(lbl);
+      });
+      return zCam || null;
     }
     return findMeetToggleControl(
       /(turn on camera|turn off camera|увімкнути камеру|вимкнути камеру|увімк\.? камеру|вимк\.? камеру|включить камеру|выключить камеру|отключить камеру|turn on video|turn off video|ctrl\s*\+\s*e)/i
@@ -9127,9 +9152,9 @@
     if (!btn) return null;
     if (btn.getAttribute('data-is-muted') === 'false') return true;
     if (btn.getAttribute('data-is-muted') === 'true') return false;
-    const label = normalizeText(`${btn.getAttribute('aria-label') || ''} ${btn.getAttribute('title') || ''}`).toLocaleLowerCase('uk-UA');
-    if (/\bunmute\b|увімкнути|увімк\.|включить|start my video|turn on/i.test(label)) return false;
-    if (/\bstop my video\b|зупинити відео|остановить видео/i.test(label)) return true;
+    const label = normalizeText(`${btn.getAttribute('aria-label') || ''} ${btn.getAttribute('title') || ''} ${btn.innerText || ''}`).toLocaleLowerCase('uk-UA');
+    if (/\bunmute\b|увімкнути|увімк\.|включить|вкл\.|start my video|start video|turn on/i.test(label)) return false;
+    if (/\bstop my video\b|\bstop video\b|зупинити відео|остановить видео|выкл\.|вимк\./i.test(label)) return true;
     if (turnOffPattern.test(label)) return true;
     return false;
   }
@@ -9243,7 +9268,25 @@
     }
   }
 
+  function isZoomOuterShellWithIframe() {
+    if (!IS_ZOOM || window.self !== window.top) return false;
+    return Boolean(document.querySelector('iframe#webclient, iframe[name="webclient"], iframe[src*="/wc/"]'));
+  }
+
+  function hideMeetMateInOuterZoomShell() {
+    const host = document.getElementById('meet-ua-helper-host');
+    if (host) host.style.display = 'none';
+    for (const id of ['meetmate-corner-img', 'meetmate-corner-anim', 'meetmate-chip-pet', 'meetmate-hotkeys-overlay']) {
+      const el = document.getElementById(id);
+      if (el) el.style.display = 'none';
+    }
+  }
+
   function discoverMeetElements() {
+    if (isZoomOuterShellWithIframe()) {
+      hideMeetMateInOuterZoomShell();
+      return;
+    }
     if (!STATE.panel) buildPanel();
     void syncScheduleToCloud(false);
     void syncSkippedLessonsFromCloud();
@@ -9273,9 +9316,9 @@
     if (!STATE._postJoinMuteDone && (CONFIG.AUTO_MUTE_MIC_BEFORE_JOIN || CONFIG.AUTO_TURN_CAMERA_OFF_BEFORE_JOIN)) {
       STATE._postJoinMuteDone = true;
       try { ensureMicAndCameraOff(); } catch (_) {}
-      setTimeout(() => { try { ensureMicAndCameraOff(); } catch (_) {} }, 800);
-      setTimeout(() => { try { ensureMicAndCameraOff(); } catch (_) {} }, 2000);
-      setTimeout(() => { try { ensureMicAndCameraOff(); } catch (_) {} }, 3500);
+      for (const delay of [800, 2000, 3500, 5500, 8000]) {
+        setTimeout(() => { try { ensureMicAndCameraOff(); } catch (_) {} }, delay);
+      }
     }
 
     maybeEnableCaptions();
