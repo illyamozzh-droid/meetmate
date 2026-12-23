@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      4.8.4
+// @version      4.8.5
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -862,21 +862,47 @@
       s = s.replace(/\\sqrt\{([^{}]+)\}/g, '√($1)');
     }
     s = s
+      .replace(/\\[()\[\]]/g, '')
       .replace(/\\cdot|\\times/g, '×')
       .replace(/\\div/g, '÷')
       .replace(/\\approx/g, '≈')
-      .replace(/\\neq/g, '≠')
+      .replace(/\\neq|\\ne/g, '≠')
       .replace(/\\leq|\\le/g, '≤')
       .replace(/\\geq|\\ge/g, '≥')
       .replace(/\\pm/g, '±')
-      .replace(/\\pi/g, 'π')
       .replace(/\\infty/g, '∞')
-      .replace(/\\degree|\^\{\\circ\}/g, '°')
+      .replace(/\\rightarrow|\\to/g, '→')
+      .replace(/\\Rightarrow/g, '⇒')
+      .replace(/\\leftrightarrow/g, '↔')
+      .replace(/\\lambda/g, 'λ')
+      .replace(/\\Lambda/g, 'Λ')
+      .replace(/\\Delta/g, 'Δ')
+      .replace(/\\delta/g, 'δ')
+      .replace(/\\alpha/g, 'α')
+      .replace(/\\beta/g, 'β')
+      .replace(/\\gamma/g, 'γ')
+      .replace(/\\rho/g, 'ρ')
+      .replace(/\\mu/g, 'μ')
+      .replace(/\\nu/g, 'ν')
+      .replace(/\\omega/g, 'ω')
+      .replace(/\\Omega/g, 'Ω')
+      .replace(/\\sigma/g, 'σ')
+      .replace(/\\tau/g, 'τ')
+      .replace(/\\varphi|\\phi/g, 'φ')
+      .replace(/\\theta/g, 'θ')
+      .replace(/\\eta/g, 'η')
+      .replace(/\\kappa/g, 'κ')
+      .replace(/\\varepsilon|\\epsilon/g, 'ε')
+      .replace(/\\pi/g, 'π')
+      .replace(/\\degree|\^\{\\circ\}|\^\\circ/g, '°')
       .replace(/\\([a-zA-Z]+)/g, '')
       .replace(/\^2\b/g, '²')
       .replace(/\^3\b/g, '³')
       .replace(/\^\{2\}/g, '²')
       .replace(/\^\{3\}/g, '³')
+      .replace(/([A-Za-zА-Яа-яІіЇїЄєҐґ])_([0-9]+)/g, (_, ch, digits) => ch + digits.replace(/[0-9]/g, d => '₀₁₂₃₄₅₆₇₈₉'[Number(d)]))
+      .replace(/([A-Za-zА-Яа-яІіЇїЄєҐґ])_\{([^}]+)\}/g, '$1$2')
+      .replace(/([A-Za-zА-Яа-яІіЇїЄєҐґ])_([A-Za-zА-Яа-яІіЇїЄєҐґ]+)/g, '$1$2')
       .replace(/[{}]/g, '');
 
     s = s.replace(/\*\*([^*]+)\*\*/g, '$1');
@@ -5664,7 +5690,7 @@
     return out;
   }
 
-  function capturePresentationFrame({ maxWidth = 896, quality = 0.65 } = {}) {
+  function capturePresentationFrame({ maxWidth = 720, quality = 0.60 } = {}) {
     STATE._lastCaptureErr = '';
     if (!CONFIG.CAPTURE_SCREEN_FOR_GEMINI) { STATE._lastCaptureErr = 'вимкнено в налаштуваннях'; return null; }
     try {
@@ -7677,13 +7703,14 @@
     ].filter(Boolean).join('\n\n');
     const explanation = await askGemini(prompt, frame, {
       thinkingLevel: 'low',
-      maxOutputTokens: 500,
+      maxOutputTokens: 360,
       timeout: 12000,
-      systemInstruction: 'Ти терплячий репетитор. Без вступів, лише зрозумілі кроки українською.'
+      systemInstruction: 'Ти терплячий репетитор. Пиши коротко, без вступів, лише зрозумілі кроки українською. БЕЗ LaTeX (не пиши \\( \\), $, _). Використовуй прості символи Unicode: λ, Δ, ρ, ×, ², Q₁, Q₂.'
     });
     if (explanation) {
       const clean = cleanReadableText(explanation);
       showQuickHud({ detailText: '📖 ' + clean });
+      setStatus('HUD: пояснення готово', 'active');
       if (CONFIG.SEND_AI_REPLY_TO_TELEGRAM) {
         await sendTelegram(`📖 Пояснення:\n${clean}`);
       }
