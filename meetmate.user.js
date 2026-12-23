@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      4.7.0
+// @version      4.8.0
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -167,6 +167,196 @@
     } catch (_) {}
   }
 
+    const ISLAND_LAYOUT_KEY = 'meetmate_island_layout_v1';
+  const HK_OVERLAY_KEY = 'meetmate_hk_overlay_cfg_v1';
+
+  const ISLAND_BUTTON_DEFS = [
+    ['mic', 'Мікро'],
+    ['cam', 'Камера'],
+    ['leave', 'Вийти'],
+    ['chat', 'Чат'],
+    ['quick', 'Пульт'],
+    ['summary', 'Конспект'],
+    ['tg', 'Тест TG'],
+    ['ai', 'Тест Gemini'],
+    ['hud', 'HUD'],
+    ['eco', '⚡ Еко'],
+    ['sim', '🧪 Тест'],
+    ['clear', 'Очистити']
+  ];
+
+  const ISLAND_PRESETS = {
+    '1': {
+      mic: 'hide', cam: 'hide', leave: 'hide', chat: 'hide',
+      tg: 'main', ai: 'main', summary: 'main', quick: 'main',
+      hud: 'main', eco: 'main', sim: 'main', clear: 'main'
+    },
+    '2': {
+      mic: 'main', cam: 'main', leave: 'main', chat: 'main', quick: 'main', summary: 'main',
+      tg: 'more', ai: 'more', sim: 'more', eco: 'more', hud: 'more', clear: 'more'
+    }
+  };
+
+  function loadIslandLayout() {
+    try {
+      const raw = (typeof GM_getValue === 'function') ? GM_getValue(ISLAND_LAYOUT_KEY, '') : localStorage.getItem(ISLAND_LAYOUT_KEY);
+      const parsed = raw ? JSON.parse(raw) : null;
+      if (parsed && (parsed.mode === '1' || parsed.mode === '2' || parsed.mode === '3')) {
+        return { mode: parsed.mode, custom: { ...ISLAND_PRESETS['2'], ...(parsed.custom || {}) } };
+      }
+    } catch (_) {}
+    return { mode: '1', custom: { ...ISLAND_PRESETS['2'] } };
+  }
+
+  function saveIslandLayout(cfg) {
+    try {
+      const serialized = JSON.stringify(cfg);
+      if (typeof GM_setValue === 'function') GM_setValue(ISLAND_LAYOUT_KEY, serialized);
+      try { localStorage.setItem(ISLAND_LAYOUT_KEY, serialized); } catch (_) {}
+    } catch (_) {}
+    applyIslandLayout();
+  }
+
+  function applyIslandLayout() {
+    const map = STATE.islandBtnMap;
+    const mainRow = STATE.islandMainRow;
+    const moreBtn = STATE.islandMoreBtn;
+    const moreRow = STATE.islandMoreRow;
+    if (!map || !mainRow) return;
+    const cfg = loadIslandLayout();
+    const layout = cfg.mode === '3' ? cfg.custom : (ISLAND_PRESETS[cfg.mode] || ISLAND_PRESETS['1']);
+    const order = cfg.mode === '2'
+      ? ['mic', 'cam', 'leave', 'chat', 'quick', 'summary', 'tg', 'ai', 'hud', 'eco', 'sim', 'clear']
+      : ['tg', 'ai', 'summary', 'quick', 'hud', 'eco', 'sim', 'clear', 'mic', 'cam', 'leave', 'chat'];
+    const mainNodes = [];
+    const moreNodes = [];
+    for (const id of order) {
+      const btn = map[id];
+      if (!btn) continue;
+      const place = layout[id] || 'hide';
+      if (place === 'main') {
+        btn.style.display = '';
+        mainNodes.push(btn);
+      } else if (place === 'more') {
+        btn.style.display = '';
+        moreNodes.push(btn);
+      } else {
+        btn.style.display = 'none';
+      }
+    }
+    if (STATE.whisperBtn) {
+      STATE.whisperBtn.style.display = CONFIG.PC_MODE ? '' : 'none';
+      if (CONFIG.PC_MODE) mainNodes.push(STATE.whisperBtn);
+    }
+    if (moreBtn && moreRow) {
+      if (moreNodes.length > 0) {
+        moreBtn.style.display = '';
+        mainNodes.push(moreBtn);
+      } else {
+        moreBtn.style.display = 'none';
+        moreRow.style.display = 'none';
+        STATE.islandMoreOpen = false;
+      }
+      moreRow.replaceChildren(...moreNodes);
+    }
+    mainRow.replaceChildren(...mainNodes);
+  }
+
+  function loadHkOverlayCfg() {
+    try {
+      const raw = (typeof GM_getValue === 'function') ? GM_getValue(HK_OVERLAY_KEY, '') : localStorage.getItem(HK_OVERLAY_KEY);
+      const parsed = raw ? JSON.parse(raw) : null;
+      if (parsed && typeof parsed === 'object') {
+        return {
+          corner: ['tl', 'tr', 'bl', 'br'].includes(parsed.corner) ? parsed.corner : 'tl',
+          scale: Math.min(1.6, Math.max(0.6, Number(parsed.scale) || 1)),
+          opacity: Math.min(1, Math.max(0.2, Number(parsed.opacity) || 0.88))
+        };
+      }
+    } catch (_) {}
+    return { corner: 'tl', scale: 1, opacity: 0.88 };
+  }
+
+  function saveHkOverlayCfg(partial) {
+    const next = { ...loadHkOverlayCfg(), ...(partial || {}) };
+    try {
+      const serialized = JSON.stringify(next);
+      if (typeof GM_setValue === 'function') GM_setValue(HK_OVERLAY_KEY, serialized);
+      try { localStorage.setItem(HK_OVERLAY_KEY, serialized); } catch (_) {}
+    } catch (_) {}
+    const el = document.getElementById('meetmate-hotkeys-overlay');
+    if (el) applyHkOverlayStyle(el, next);
+  }
+
+  function applyHkOverlayStyle(el, cfg = loadHkOverlayCfg()) {
+    const corner = cfg.corner || 'tl';
+    el.style.top = (corner === 'tl' || corner === 'tr') ? '14px' : 'auto';
+    el.style.bottom = (corner === 'bl' || corner === 'br') ? '14px' : 'auto';
+    el.style.left = (corner === 'tl' || corner === 'bl') ? '14px' : 'auto';
+    el.style.right = (corner === 'tr' || corner === 'br') ? '14px' : 'auto';
+    el.style.transformOrigin = `${corner.startsWith('t') ? 'top' : 'bottom'} ${corner.endsWith('l') ? 'left' : 'right'}`;
+    el.style.transform = `scale(${cfg.scale || 1})`;
+    el.style.opacity = String(cfg.opacity ?? 0.88);
+  }
+
+  function renderHotkeysOverlayContent(el) {
+    const labels = [
+      ['hud', 'HUD відповідь'],
+      ['explain', 'Пояснити'],
+      ['mic', 'Мікрофон'],
+      ['cam', 'Камера'],
+      ['chat', 'Чат Meet'],
+      ['hand', 'Рука'],
+      ['captions', 'Субтитри'],
+      ['summary', 'Конспект → TG'],
+      ['sim', 'Симулятор'],
+      ['leave', 'Вийти'],
+      ['help', 'Це меню']
+    ];
+    const title = document.createElement('div');
+    title.textContent = '⌨ Гарячі клавіші';
+    title.style.cssText = 'font-weight:700;font-size:11px;letter-spacing:.03em;color:#93c5fd;margin-bottom:5px;';
+    const list = document.createElement('div');
+    list.style.cssText = 'display:grid;grid-template-columns:auto auto;gap:2px 10px;font-size:10.5px;line-height:1.45;';
+    for (const [key, desc] of labels) {
+      const kEl = document.createElement('span');
+      kEl.textContent = (CONFIG.HOTKEYS && CONFIG.HOTKEYS[key]) ? CONFIG.HOTKEYS[key] : '—';
+      kEl.style.cssText = 'font-family:monospace;color:#6ee7b7;font-weight:700;';
+      const dEl = document.createElement('span');
+      dEl.textContent = desc;
+      dEl.style.cssText = 'color:#e2e8f0;';
+      list.append(kEl, dEl);
+    }
+    el.replaceChildren(title, list);
+  }
+
+  function toggleHotkeysOverlay() {
+    let el = document.getElementById('meetmate-hotkeys-overlay');
+    if (el) {
+      el.remove();
+      return;
+    }
+    el = document.createElement('div');
+    el.id = 'meetmate-hotkeys-overlay';
+    el.style.cssText = [
+      'position:fixed',
+      'z-index:2147483645',
+      'pointer-events:none',
+      'user-select:none',
+      'background:rgba(11,16,28,0.92)',
+      'border:1px solid rgba(148,163,184,0.28)',
+      'border-radius:10px',
+      'padding:8px 10px',
+      'box-shadow:0 8px 24px rgba(0,0,0,0.45)',
+      'color:#e2e8f0',
+      'font-family:system-ui,-apple-system,sans-serif',
+      'min-width:170px'
+    ].join(';');
+    renderHotkeysOverlayContent(el);
+    applyHkOverlayStyle(el);
+    document.body.appendChild(el);
+  }
+
     const APP_VERSION = (() => {
     try {
       if (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version) {
@@ -179,7 +369,7 @@
   const CONFIG = {
     APP_NAME: 'MeetMate',
     SHOW_AI_DEBUG: true,
-    HOTKEYS: { hud: 'Ctrl+Shift+Q', explain: 'Ctrl+Shift+E', mic: 'Ctrl+Shift+M', cam: 'Ctrl+Shift+V', chat: 'Ctrl+Shift+C', hand: 'Ctrl+Shift+H', captions: 'Ctrl+Shift+S', summary: 'Ctrl+Shift+K', sim: 'Ctrl+Shift+T', leave: 'Ctrl+Shift+L' },
+    HOTKEYS: { hud: 'Ctrl+Shift+Q', explain: 'Ctrl+Shift+E', mic: 'Ctrl+Shift+M', cam: 'Ctrl+Shift+V', chat: 'Ctrl+Shift+C', hand: 'Ctrl+Shift+H', captions: 'Ctrl+Shift+S', summary: 'Ctrl+Shift+K', sim: 'Ctrl+Shift+T', leave: 'Ctrl+Shift+L', help: 'Alt+H' },
 
     CLOUD_URL: 'https://meetmate-relay.illyamozzh.workers.dev',
     CLOUD_TOKEN: '',
@@ -1227,7 +1417,74 @@
     });
     STATE.ecoBtn = ecoBtn;
 
-    buttons.append(tgBtn, aiBtn, summaryBtn, quickToggleBtn, ecoBtn, simTestBtn, whisperBtn, clearBtn);
+    const hudBtn = document.createElement('button');
+    hudBtn.className = 'btn';
+    hudBtn.id = 'mm-hud-open-btn';
+    hudBtn.textContent = 'HUD';
+    hudBtn.title = 'Відкрити або сховати швидкий HUD (зручно без клавіатури)';
+    hudBtn.addEventListener('click', () => {
+      try {
+        const hud = ensureQuickHud();
+        const isVisible = hud.style.display !== 'none' && hud.style.display !== '';
+        if (isVisible) {
+          hud.style.display = 'none';
+        } else {
+          const fastEl = hud.querySelector('#mm-hud-fast');
+          showQuickHud({
+            fastText: (fastEl && fastEl.textContent && fastEl.textContent.trim()) ? '' : 'Готовий до підказок — тисни кнопки нижче.',
+            sourceLabel: 'HUD'
+          });
+        }
+      } catch (err) {
+        console.warn('[MeetMate] HUD toggle error:', err);
+      }
+    });
+    STATE.hudBtn = hudBtn;
+
+    const islandMicBtn = document.createElement('button');
+    islandMicBtn.textContent = 'Мікро';
+    islandMicBtn.addEventListener('click', () => {
+      const mb = typeof findMicControlButton === 'function' ? findMicControlButton() : null;
+      if (mb) mb.click();
+    });
+    const islandCamBtn = document.createElement('button');
+    islandCamBtn.textContent = 'Камера';
+    islandCamBtn.addEventListener('click', () => {
+      const cb = typeof findCameraControlButton === 'function' ? findCameraControlButton() : null;
+      if (cb) cb.click();
+    });
+    const islandChatBtn = document.createElement('button');
+    islandChatBtn.textContent = 'Чат';
+    islandChatBtn.addEventListener('click', () => {
+      if (typeof ensureMeetChatOpen === 'function') ensureMeetChatOpen();
+    });
+    const islandLeaveBtn = document.createElement('button');
+    islandLeaveBtn.textContent = 'Вийти';
+    islandLeaveBtn.style.color = '#fda4af';
+    islandLeaveBtn.addEventListener('click', () => {
+      if (typeof leaveCallAndReset === 'function') void leaveCallAndReset('Вийшов кнопкою з острівця.');
+    });
+
+    const islandMoreRow = document.createElement('div');
+    islandMoreRow.className = 'buttons';
+    islandMoreRow.style.cssText = 'display:none;margin-top:6px;padding-top:6px;border-top:1px solid rgba(255,255,255,0.1);';
+    const islandMoreBtn = document.createElement('button');
+    islandMoreBtn.textContent = 'Ще ▾';
+    islandMoreBtn.addEventListener('click', () => {
+      STATE.islandMoreOpen = !STATE.islandMoreOpen;
+      islandMoreRow.style.display = STATE.islandMoreOpen ? '' : 'none';
+      islandMoreBtn.textContent = STATE.islandMoreOpen ? 'Ще ▴' : 'Ще ▾';
+    });
+
+    STATE.islandMainRow = buttons;
+    STATE.islandMoreBtn = islandMoreBtn;
+    STATE.islandMoreRow = islandMoreRow;
+    STATE.islandBtnMap = {
+      mic: islandMicBtn, cam: islandCamBtn, leave: islandLeaveBtn, chat: islandChatBtn,
+      tg: tgBtn, ai: aiBtn, summary: summaryBtn, quick: quickToggleBtn,
+      hud: hudBtn, eco: ecoBtn, sim: simTestBtn, clear: clearBtn
+    };
+    applyIslandLayout();
     setTimeout(() => applyEcoMode(CONFIG.ECO_MODE), 100);
 
     const small = document.createElement('div');
@@ -1235,7 +1492,7 @@
     small.textContent = `Meet / Zoom · v${APP_VERSION}`;
     setTimeout(() => checkSilentUpdateBadge(small), 3500);
 
-    panel.append(head, statusEl, buttons, small);
+    panel.append(head, statusEl, buttons, islandMoreRow, small);
 
     const quickIsland = document.createElement('div');
     quickIsland.className = 'quick-island';
@@ -1414,7 +1671,8 @@
       ['captions', 'Субтитри увімк./вимк.'],
       ['summary', 'Зробити конспект → TG'],
       ['sim', 'Тихий симулятор (🧪 Тест)'],
-      ['leave', 'Вийти з конференції Meet']
+      ['leave', 'Вийти з конференції Meet'],
+      ['help', 'Показати / сховати список клавіш']
     ];
     for (const [keyName, label] of hkDefs) {
       const row = document.createElement('div');
@@ -1452,7 +1710,7 @@
     hkReset.className = 'quick-btn';
     hkReset.textContent = '↺ Скинути клавіші за замовчуванням';
     hkReset.addEventListener('click', () => {
-      saveHotkeys({ hud: 'Ctrl+Shift+Q', explain: 'Ctrl+Shift+E', mic: 'Ctrl+Shift+M', cam: 'Ctrl+Shift+V', chat: 'Ctrl+Shift+C', hand: 'Ctrl+Shift+H', captions: 'Ctrl+Shift+S', summary: 'Ctrl+Shift+K', sim: 'Ctrl+Shift+T', leave: 'Ctrl+Shift+L' });
+      saveHotkeys({ hud: 'Ctrl+Shift+Q', explain: 'Ctrl+Shift+E', mic: 'Ctrl+Shift+M', cam: 'Ctrl+Shift+V', chat: 'Ctrl+Shift+C', hand: 'Ctrl+Shift+H', captions: 'Ctrl+Shift+S', summary: 'Ctrl+Shift+K', sim: 'Ctrl+Shift+T', leave: 'Ctrl+Shift+L', help: 'Alt+H' });
       const btns = hkBody.querySelectorAll('div button');
       hkDefs.forEach(([k], i) => { if (btns[i]) btns[i].textContent = CONFIG.HOTKEYS[k]; });
     });
@@ -2281,9 +2539,126 @@
     proTitle.className = 'mm-span-full';
     skinRow.className = 'mm-span-full';
     extrasDetails.className = 'mm-span-full';
+    // --- Card: Island Modes (1 / 2 / 3) ---
+    const islandCardBody = document.createElement('div');
+    islandCardBody.style.cssText = 'display:flex;flex-direction:column;gap:6px;';
+    const modeRow = document.createElement('div');
+    modeRow.style.cssText = 'display:flex;gap:6px;';
+    const customBox = document.createElement('div');
+    customBox.style.cssText = 'display:none;flex-direction:column;gap:4px;margin-top:4px;';
+
+    const renderIslandModeUi = () => {
+      const cur = loadIslandLayout();
+      [...modeRow.querySelectorAll('button')].forEach(b => {
+        const active = b.dataset.mode === cur.mode;
+        b.style.background = active ? 'rgba(59,130,246,0.35)' : '';
+        b.style.borderColor = active ? '#60a5fa' : '';
+      });
+      customBox.style.display = cur.mode === '3' ? 'flex' : 'none';
+    };
+
+    for (const m of ['1', '2', '3']) {
+      const mb = document.createElement('button');
+      mb.type = 'button';
+      mb.className = 'quick-btn';
+      mb.dataset.mode = m;
+      mb.textContent = m;
+      mb.style.cssText = 'flex:1;font-weight:700;padding:5px 0;';
+      mb.addEventListener('click', () => {
+        const cur = loadIslandLayout();
+        saveIslandLayout({ ...cur, mode: m });
+        renderIslandModeUi();
+      });
+      modeRow.appendChild(mb);
+    }
+
+    const modeHint = document.createElement('div');
+    modeHint.style.cssText = 'font-size:11px;opacity:.78;line-height:1.35;';
+    modeHint.textContent = '1 — як зараз · 2 — Мікро, Камера, Вийти, Чат, Пульт, Конспект + «Ще» · 3 — свій набір';
+
+    const curLayoutInit = loadIslandLayout();
+    for (const [id, label] of ISLAND_BUTTON_DEFS) {
+      const r = document.createElement('div');
+      r.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11.5px;';
+      const lbl = document.createElement('span');
+      lbl.textContent = label;
+      const sel = document.createElement('select');
+      sel.style.cssText = 'font-size:11px;padding:2px 6px;border-radius:6px;background:rgba(15,23,42,0.85);color:#e2e8f0;border:1px solid rgba(255,255,255,0.18);';
+      for (const [val, txt] of [['main', 'Основний'], ['more', 'У «Ще»'], ['hide', 'Приховати']]) {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = txt;
+        if ((curLayoutInit.custom[id] || 'hide') === val) opt.selected = true;
+        sel.appendChild(opt);
+      }
+      sel.addEventListener('change', () => {
+        const cur = loadIslandLayout();
+        cur.custom[id] = sel.value;
+        saveIslandLayout(cur);
+      });
+      r.append(lbl, sel);
+      customBox.appendChild(r);
+    }
+    islandCardBody.append(modeRow, modeHint, customBox);
+    renderIslandModeUi();
+    const cardIslandModes = makeProCard('Режими острівця (1 / 2 / 3)', islandCardBody);
+
+    // --- Card: Hotkeys Overlay Settings ---
+    const ovCfg = loadHkOverlayCfg();
+    const ovBody = document.createElement('div');
+    ovBody.style.cssText = 'display:flex;flex-direction:column;gap:6px;font-size:11.5px;';
+    const ovHint = document.createElement('div');
+    ovHint.style.cssText = 'opacity:.78;line-height:1.35;';
+    ovHint.textContent = `Відкривається й ховається лише гарячою клавішею (${(CONFIG.HOTKEYS && CONFIG.HOTKEYS.help) || 'Alt+H'}). Не перехоплює кліки.`;
+
+    const ovCornerRow = document.createElement('div');
+    ovCornerRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;';
+    const ovCornerLbl = document.createElement('span');
+    ovCornerLbl.textContent = 'Кут екрана';
+    const ovCornerSel = document.createElement('select');
+    ovCornerSel.style.cssText = 'font-size:11px;padding:2px 6px;border-radius:6px;background:rgba(15,23,42,0.85);color:#e2e8f0;border:1px solid rgba(255,255,255,0.18);';
+    for (const [val, txt] of [['tl', 'Верх зліва'], ['tr', 'Верх справа'], ['bl', 'Низ зліва'], ['br', 'Низ справа']]) {
+      const opt = document.createElement('option');
+      opt.value = val;
+      opt.textContent = txt;
+      if (ovCfg.corner === val) opt.selected = true;
+      ovCornerSel.appendChild(opt);
+    }
+    ovCornerSel.addEventListener('change', () => saveHkOverlayCfg({ corner: ovCornerSel.value }));
+    ovCornerRow.append(ovCornerLbl, ovCornerSel);
+
+    const ovScaleRow = document.createElement('div');
+    ovScaleRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;';
+    const ovScaleLbl = document.createElement('span');
+    ovScaleLbl.textContent = `Розмір: ${Math.round(ovCfg.scale * 100)}%`;
+    const ovScale = document.createElement('input');
+    ovScale.type = 'range'; ovScale.min = '0.6'; ovScale.max = '1.6'; ovScale.step = '0.05'; ovScale.value = String(ovCfg.scale);
+    ovScale.addEventListener('input', () => {
+      const v = Number(ovScale.value);
+      ovScaleLbl.textContent = `Розмір: ${Math.round(v * 100)}%`;
+      saveHkOverlayCfg({ scale: v });
+    });
+    ovScaleRow.append(ovScaleLbl, ovScale);
+
+    const ovOpRow = document.createElement('div');
+    ovOpRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;';
+    const ovOpLbl = document.createElement('span');
+    ovOpLbl.textContent = `Прозорість: ${Math.round(ovCfg.opacity * 100)}%`;
+    const ovOp = document.createElement('input');
+    ovOp.type = 'range'; ovOp.min = '0.2'; ovOp.max = '1'; ovOp.step = '0.05'; ovOp.value = String(ovCfg.opacity);
+    ovOp.addEventListener('input', () => {
+      const v = Number(ovOp.value);
+      ovOpLbl.textContent = `Прозорість: ${Math.round(v * 100)}%`;
+      saveHkOverlayCfg({ opacity: v });
+    });
+    ovOpRow.append(ovOpLbl, ovOp);
+
+    ovBody.append(ovHint, ovCornerRow, ovScaleRow, ovOpRow);
+    const cardHkOverlay = makeProCard('Меню гарячих клавіш (оверлей)', ovBody);
+
     proPanel.append(
       proTitle, skinRow,
-      cardChip, cardLogic,
+      cardIslandModes, cardHkOverlay, cardChip, cardLogic,
       cardVad, cardSnd,
       cardStyle, cardLayout,
       cardTrail, cardProf,
@@ -5468,6 +5843,8 @@
     try {
       const str = JSON.stringify(CONFIG.HOTKEYS);
       if (typeof GM_setValue === 'function') GM_setValue('meetmate_hotkeys', str);
+      const ov = document.getElementById('meetmate-hotkeys-overlay');
+      if (ov) renderHotkeysOverlayContent(ov);
       else localStorage.setItem('meetmate_hotkeys', str);
     } catch (_) {}
   }
@@ -5528,6 +5905,9 @@
       } else if (match('sim')) {
         ev.preventDefault();
         if (typeof openSilentSimulator === 'function') openSilentSimulator();
+      } else if (match('help')) {
+        ev.preventDefault();
+        toggleHotkeysOverlay();
       } else if (match('leave')) {
         ev.preventDefault();
         if (typeof leaveCallAndReset === 'function') void leaveCallAndReset('🚪 Вийшов із Google Meet за гарячою клавішею.');
@@ -7241,7 +7621,7 @@
     });
     const prompt = [
       'Поясни простими словами, як розв’язати це завдання крок за кроком (3–5 коротких речень).',
-      frame ? 'Якщо на скріншоті є завдання, яке збігається з субтитрами — спирайся на обидва. Якщо ні — пояснюй лише за субтитрами.' : '',
+      frame ? 'ОБОВ’ЯЗКОВО перевір скріншот екрана: чи є там будь-яке завдання, приклад, питання або тест (А/Б/В/Г/Д). Якщо завдання є на екрані — розв’язуй і пояснюй саме його (навіть якщо субтитри порожні або про інше). Якщо субтитри доповнюють екран — використовуй обидва джерела.' : '',
       'Контекст субтитрів:',
       freshContext
     ].filter(Boolean).join('\n\n');
@@ -7276,7 +7656,7 @@
 
     const fastPrompt = [
       'Дай максимально КОРОТКУ, точну відповідь (1 речення) на наступне запитання або наступний приклад.',
-      frame ? 'Якщо трансляція екрана містить завдання, яке збігається з питанням у субтитрах — використовуй ОБИДВА. Якщо екран не збігається з субтитрами — відповідай ЛИШЕ за субтитрами.' : '',
+      frame ? 'ОБОВ’ЯЗКОВО перевір скріншот екрана на наявність будь-яких завдань, прикладів, запитань або тестів (А/Б/В/Г/Д). Якщо завдання видно на екрані — дай точну відповідь саме на нього (навіть якщо субтитри порожні або про інше). Якщо на екрані завдань немає — відповідай за субтитрами.' : '',
       'Останні субтитри:',
       freshContext
     ].filter(Boolean).join('\n\n');
