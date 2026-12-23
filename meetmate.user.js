@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      4.0.0
+// @version      4.1.0
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -1104,14 +1104,17 @@
     quickGameBtn.type = 'button';
     quickGameBtn.className = 'quick-btn';
     quickGameBtn.style.cssText = 'flex:1;padding:5px 4px;font-size:11px;';
-    quickGameBtn.textContent = '🎮 2048';
-    quickGameBtn.addEventListener('click', () => { try { toggleBossGame(); } catch (_) {} });
+    quickGameBtn.id = 'mm-quick-games-btn';
+    quickGameBtn.textContent = '🎮 Ігри';
+    quickGameBtn.addEventListener('click', () => { try { toggleGamesPicker(); } catch (_) {} });
     const quickNotesBtn = document.createElement('button');
+    quickNotesBtn.id = 'mm-quick-cheat-btn';
     quickNotesBtn.type = 'button';
     quickNotesBtn.className = 'quick-btn';
     quickNotesBtn.style.cssText = 'flex:1;padding:5px 4px;font-size:11px;';
     quickNotesBtn.textContent = '📝 Шпора';
     quickNotesBtn.addEventListener('click', () => { try { toggleCheatSheet(); } catch (_) {} });
+    quickExtrasRow.id = 'mm-quick-extras-row';
     quickExtrasRow.append(quickGameBtn, quickNotesBtn);
 
     quickIsland.append(quickCamBtn, quickMicBtn, quickChatBtn, quickSettingsBtn, quickExtrasRow, quickLeaveBtn);
@@ -1704,6 +1707,94 @@
       alert('Синхронізовано з загального сховища Tampermonkey (Meet ↔ Zoom)!');
     });
 
+    // Section 5c: Collapsible Extras (Cheat Sheet + Games)
+    const extrasDetails = document.createElement('details');
+    extrasDetails.className = 'mm-span-full';
+    extrasDetails.style.cssText = 'margin-top:4px;border:1px solid rgba(56,189,248,0.28);border-radius:9px;padding:7px 9px;background:rgba(15,23,42,0.45);';
+    const extrasSum = document.createElement('summary');
+    extrasSum.textContent = '🎮 Налаштування доп. (Шпаргалка та Ігри)';
+    extrasSum.style.cssText = 'cursor:pointer;font-size:12px;font-weight:800;color:#7dd3fc;user-select:none;';
+    const extrasBody = document.createElement('div');
+    extrasBody.style.cssText = 'display:flex;flex-direction:column;gap:8px;margin-top:8px;';
+
+    const makeSimpleSw = (txt, init, onCh) => {
+      const r = document.createElement('div');
+      r.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer;user-select:none;';
+      const l = document.createElement('span');
+      l.textContent = txt; l.style.cssText = 'font-size:11.5px;color:#e2e8f0;flex:1;';
+      const tr = document.createElement('button');
+      tr.type = 'button'; tr.setAttribute('role', 'switch');
+      tr.style.cssText = 'position:relative;width:36px;height:20px;border-radius:999px;border:1px solid rgba(255,255,255,0.2);padding:0;cursor:pointer;transition:background .16s ease;flex-shrink:0;';
+      const th = document.createElement('span');
+      th.style.cssText = 'position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#fff;transition:transform .16s ease;pointer-events:none;';
+      tr.appendChild(th);
+      let c = Boolean(init);
+      const paint = (v, emit) => {
+        c = Boolean(v);
+        tr.setAttribute('aria-checked', String(c));
+        tr.style.background = c ? 'rgba(14,165,233,0.92)' : 'rgba(148,163,184,0.25)';
+        th.style.transform = c ? 'translateX(16px)' : 'translateX(0)';
+        if (emit) onCh(c);
+      };
+      paint(c, false);
+      const flip = () => paint(!c, true);
+      tr.addEventListener('click', ev => { ev.stopPropagation(); flip(); });
+      r.addEventListener('click', flip);
+      r.append(l, tr);
+      return r;
+    };
+
+    const swCheat = makeSimpleSw('📝 Кнопка «Шпора» у Пульті', curInitTheme.showCheatBtn !== false, v => saveUiTheme({ showCheatBtn: v }));
+    const swGames = makeSimpleSw('🎮 Кнопка «Ігри» у Пульті', curInitTheme.showGamesBtn !== false, v => saveUiTheme({ showGamesBtn: v }));
+
+    const gameWinDetails = document.createElement('details');
+    gameWinDetails.style.cssText = 'border:1px solid rgba(255,255,255,0.12);border-radius:8px;padding:6px 8px;background:rgba(2,6,23,0.4);';
+    const gameWinSum = document.createElement('summary');
+    gameWinSum.textContent = '⚙️ Налаштування вікна гри';
+    gameWinSum.style.cssText = 'cursor:pointer;font-size:11.5px;font-weight:700;color:#cbd5e1;user-select:none;';
+    const gameWinBody = document.createElement('div');
+    gameWinBody.style.cssText = 'display:flex;flex-direction:column;gap:6px;margin-top:7px;';
+    const pGameScale = makeProSlider('Розмір вікна гри', 75, 150, 5, Number(curInitTheme.gameScalePct) || 100, '%', v => saveUiTheme({ gameScalePct: v }));
+    const pGameOp = makeProSlider('Прозорість вікна гри', 40, 100, 5, Number(curInitTheme.gameOpacityPct) || 95, '%', v => saveUiTheme({ gameOpacityPct: v }));
+    const swGameAutoHide = makeSimpleSw('Згортати гру при виклику на ім’я', curInitTheme.gameAutoHideOnCall !== false, v => saveUiTheme({ gameAutoHideOnCall: v }));
+    gameWinBody.append(pGameScale.el, pGameOp.el, swGameAutoHide);
+    gameWinDetails.append(gameWinSum, gameWinBody);
+
+    const gamePickDetails = document.createElement('details');
+    gamePickDetails.style.cssText = 'border:1px solid rgba(255,255,255,0.12);border-radius:8px;padding:6px 8px;background:rgba(2,6,23,0.4);';
+    const gamePickSum = document.createElement('summary');
+    gamePickSum.textContent = '✅ Вибір ігор для меню «Пульт → Ігри»';
+    gamePickSum.style.cssText = 'cursor:pointer;font-size:11.5px;font-weight:700;color:#cbd5e1;user-select:none;';
+    const gamePickBody = document.createElement('div');
+    gamePickBody.style.cssText = 'display:flex;flex-direction:column;gap:5px;margin-top:7px;font-size:11.5px;';
+    const curGames = { g2048: true, snake: true, ttt: true, pong: true, ...(curInitTheme.enabledGames || {}) };
+    [
+      ['g2048', '🎮 2048'],
+      ['snake', '🐍 Змійка (Nokia класика)'],
+      ['ttt', '❌⭕ Хрестики-нулики (проти ШІ)'],
+      ['pong', '🏓 Пінг-Понг (проти бота)']
+    ].forEach(([gk, glbl]) => {
+      const row = document.createElement('label');
+      row.style.cssText = 'display:flex;align-items:center;gap:7px;cursor:pointer;color:#e2e8f0;';
+      const chk = document.createElement('input');
+      chk.type = 'checkbox';
+      chk.checked = curGames[gk] !== false;
+      chk.addEventListener('change', () => {
+        const latest = loadUiTheme();
+        const eg = { g2048: true, snake: true, ttt: true, pong: true, ...(latest.enabledGames || {}) };
+        eg[gk] = chk.checked;
+        saveUiTheme({ enabledGames: eg });
+      });
+      const tx = document.createElement('span');
+      tx.textContent = glbl;
+      row.append(chk, tx);
+      gamePickBody.appendChild(row);
+    });
+    gamePickDetails.append(gamePickSum, gamePickBody);
+
+    extrasBody.append(swCheat, swGames, gameWinDetails, gamePickDetails);
+    extrasDetails.append(extrasSum, extrasBody);
+
     // Section 6: Theme JSON export/import
     const profSep = makeProSec('📦 Профіль оформлення (JSON)');
     const profRow = document.createElement('div');
@@ -1783,7 +1874,7 @@
       secStyle, pBlur.el, pRad.el, pBorder.el, pGlow.el, fontRow, fontFileRow, accPicker.el,
       sndSep, sndRow, pSndVol.el,
       (() => { const d = document.createElement('details'); d.style.cssText = 'margin-top:4px;border:1px solid rgba(255,255,255,0.12);border-radius:8px;padding:6px 8px;background:rgba(15,23,42,0.35);'; const s = document.createElement('summary'); s.textContent = '✨ Слід за курсором (для ПК)'; s.style.cssText = 'cursor:pointer;font-size:11.5px;font-weight:700;color:#7dd3fc;user-select:none;'; const b = document.createElement('div'); b.style.cssText = 'display:flex;flex-direction:column;gap:7px;margin-top:8px;'; b.append(trEnableRow, trFxRow, pTrInt.el, pTrDur.el, pTrSize.el, trPicker.el); d.append(s, b); return d; })(),
-      secLayout, pWideW.el, pGap.el, pPad.el, colRow, syncMzBtn,
+      secLayout, pWideW.el, pGap.el, pPad.el, colRow, syncMzBtn, extrasDetails,
       profSep, profRow,
       proResetBtn
     );
@@ -5614,7 +5705,13 @@
     uiWideCols: 2,
     chipPetEnabled: false,
     chipPetSize: 88,
-    chipPetCorner: 'tl'
+    chipPetCorner: 'tl',
+    showCheatBtn: true,
+    showGamesBtn: true,
+    gameScalePct: 100,
+    gameOpacityPct: 95,
+    gameAutoHideOnCall: true,
+    enabledGames: { g2048: true, snake: true, ttt: true, pong: true }
   };
   function loadUiTheme() {
     try {
@@ -6330,6 +6427,27 @@
   function applyUiTheme(theme = loadUiTheme()) {
     try { applyCornerSticker(theme); } catch (_) {}
     try { applyChipPet(theme); } catch (_) {}
+    try {
+      if (STATE.panel && STATE.panel.shadowRoot) {
+        const sr = STATE.panel.shadowRoot;
+        const gb = sr.getElementById('mm-quick-games-btn');
+        const cb = sr.getElementById('mm-quick-cheat-btn');
+        const er = sr.getElementById('mm-quick-extras-row');
+        const showG = theme.showGamesBtn !== false;
+        const showC = theme.showCheatBtn !== false;
+        if (gb) gb.style.display = showG ? '' : 'none';
+        if (cb) cb.style.display = showC ? '' : 'none';
+        if (er) er.style.display = (showG || showC) ? 'flex' : 'none';
+      }
+      const gWin = document.getElementById('meetmate-boss-game');
+      if (gWin) {
+        const sc = Math.max(75, Math.min(150, Number(theme.gameScalePct) || 100)) / 100;
+        const op = Math.max(40, Math.min(100, Number(theme.gameOpacityPct) || 95)) / 100;
+        gWin.style.transform = `scale(${sc})`;
+        gWin.style.transformOrigin = 'top left';
+        gWin.style.opacity = String(op);
+      }
+    } catch (_) {}
     try { applyCustomCursor(theme); } catch (_) {}
     STATE._trailCfg = {
       enabled: Boolean(theme && theme.cursorTrailEnabled),
@@ -8337,14 +8455,7 @@
         mk('rect', { x: 64, y: p, width: 8, height: 4, rx: 1, fill: '#b47b4e' })
       );
     }
-    // Copper arms & legs
-    const armY = mood === 'panic' ? 22 : (mood === 'alert' ? 30 : 38);
-    svg.append(
-      mk('path', { d: `M14 40 L6 ${armY}`, stroke: '#c4834c', 'stroke-width': 4, 'stroke-linecap': 'round' }),
-      mk('path', { d: `M66 40 L74 ${armY}`, stroke: '#c4834c', 'stroke-width': 4, 'stroke-linecap': 'round' }),
-      mk('path', { d: 'M30 62 L30 74 L25 74', stroke: '#c4834c', 'stroke-width': 4, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', fill: 'none' }),
-      mk('path', { d: 'M50 62 L50 74 L55 74', stroke: '#c4834c', 'stroke-width': 4, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', fill: 'none' })
-    );
+    // Clean floating chip without arms or legs
     // Teal silicon chip body
     const borderCol = mood === 'panic' ? '#f43f5e' : (mood === 'alert' ? '#f59e0b' : '#22d3ee');
     svg.append(
@@ -8436,135 +8547,362 @@
     }
   }
 
+  function makeFloatingDraggable(win, handle) {
+    let dragging = false, sx = 0, sy = 0, ox = 0, oy = 0;
+    handle.style.cursor = 'move';
+    handle.addEventListener('pointerdown', e => {
+      if (e.target && e.target.tagName === 'BUTTON') return;
+      dragging = true;
+      const r = win.getBoundingClientRect();
+      sx = e.clientX; sy = e.clientY; ox = r.left; oy = r.top;
+      win.style.bottom = 'auto'; win.style.right = 'auto';
+      win.style.left = `${ox}px`; win.style.top = `${oy}px`;
+      try { handle.setPointerCapture(e.pointerId); } catch (_) {}
+    });
+    handle.addEventListener('pointermove', e => {
+      if (!dragging) return;
+      const nx = Math.max(4, Math.min(window.innerWidth - 60, ox + (e.clientX - sx)));
+      const ny = Math.max(4, Math.min(window.innerHeight - 40, oy + (e.clientY - sy)));
+      win.style.left = `${nx}px`;
+      win.style.top = `${ny}px`;
+    });
+    const stop = () => { dragging = false; };
+    handle.addEventListener('pointerup', stop);
+    handle.addEventListener('pointercancel', stop);
+  }
+
   function hideBossOverlaysInstant() {
+    const t = loadUiTheme();
+    if (t.gameAutoHideOnCall === false) return;
     const g = document.getElementById('meetmate-boss-game');
-    if (g) g.style.display = 'none';
+    if (g && g.style.display !== 'none') {
+      g.style.display = 'none';
+      const pill = document.getElementById('meetmate-game-pill');
+      if (pill) pill.style.display = 'flex';
+    }
+    const pk = document.getElementById('meetmate-games-picker');
+    if (pk) pk.style.display = 'none';
+  }
+
+  function ensureGameMiniPill() {
+    let pill = document.getElementById('meetmate-game-pill');
+    if (pill) return pill;
+    pill = document.createElement('button');
+    pill.id = 'meetmate-game-pill';
+    pill.type = 'button';
+    pill.textContent = '🎮';
+    pill.title = 'Розгорнути гру';
+    pill.style.cssText = 'display:none;position:fixed;bottom:14px;left:14px;width:36px;height:36px;border-radius:99px;border:1px solid rgba(56,189,248,0.6);background:rgba(15,23,42,0.88);color:#7dd3fc;font-size:16px;align-items:center;justify-content:center;cursor:pointer;z-index:2147483646;box-shadow:0 4px 14px rgba(0,0,0,0.45);';
+    pill.addEventListener('click', () => {
+      const g = document.getElementById('meetmate-boss-game');
+      if (g) g.style.display = 'flex';
+      pill.style.display = 'none';
+    });
+    document.body.appendChild(pill);
+    return pill;
+  }
+
+  function toggleGamesPicker() {
+    let pk = document.getElementById('meetmate-games-picker');
+    if (pk) {
+      pk.style.display = pk.style.display === 'none' ? 'flex' : 'none';
+      return;
+    }
+    pk = document.createElement('div');
+    pk.id = 'meetmate-games-picker';
+    pk.style.cssText = 'position:fixed;bottom:145px;right:18px;width:210px;padding:10px;border-radius:12px;background:rgba(15,23,42,0.94);border:1px solid rgba(56,189,248,0.45);box-shadow:0 12px 32px rgba(0,0,0,0.55);color:#f8fafc;z-index:2147483646;display:flex;flex-direction:column;gap:6px;font-family:system-ui,sans-serif;';
+    const hdr = document.createElement('div');
+    hdr.style.cssText = 'display:flex;justify-content:space-between;align-items:center;font-size:12px;font-weight:800;color:#7dd3fc;';
+    hdr.appendChild(Object.assign(document.createElement('span'), { textContent: '🎮 Обери гру' }));
+    const cls = document.createElement('button');
+    cls.type = 'button'; cls.textContent = '✕';
+    cls.style.cssText = 'border:none;background:rgba(244,63,94,0.22);color:#fecdd3;border-radius:6px;width:22px;height:22px;cursor:pointer;font-weight:800;';
+    cls.addEventListener('click', () => { pk.style.display = 'none'; });
+    hdr.appendChild(cls);
+    pk.appendChild(hdr);
+
+    const enabled = { g2048: true, snake: true, ttt: true, pong: true, ...(loadUiTheme().enabledGames || {}) };
+    const list = [
+      ['g2048', '🎮 2048'],
+      ['snake', '🐍 Змійка (Nokia)'],
+      ['ttt', '❌⭕ Хрестики-нулики'],
+      ['pong', '🏓 Пінг-Понг']
+    ].filter(([k]) => enabled[k] !== false);
+
+    if (!list.length) {
+      const empty = document.createElement('div');
+      empty.textContent = 'Увімкни ігри в Просунутих налаштуваннях';
+      empty.style.cssText = 'font-size:11px;color:#94a3b8;';
+      pk.appendChild(empty);
+    } else {
+      list.forEach(([key, label]) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = label;
+        b.style.cssText = 'text-align:left;padding:7px 9px;border-radius:8px;border:1px solid rgba(56,189,248,0.3);background:rgba(56,189,248,0.12);color:#f8fafc;font-size:12px;font-weight:700;cursor:pointer;';
+        b.addEventListener('click', () => { pk.style.display = 'none'; openGameWindow(key); });
+        pk.appendChild(b);
+      });
+    }
+    document.body.appendChild(pk);
+  }
+
+  function openGameWindow(kind = 'g2048') {
+    const old = document.getElementById('meetmate-boss-game');
+    if (old) {
+      if (old._cleanup) try { old._cleanup(); } catch (_) {}
+      old.remove();
+    }
+    const pill = ensureGameMiniPill();
+    pill.style.display = 'none';
+
+    const t = loadUiTheme();
+    const sc = Math.max(75, Math.min(150, Number(t.gameScalePct) || 100)) / 100;
+    const op = Math.max(40, Math.min(100, Number(t.gameOpacityPct) || 95)) / 100;
+
+    const win = document.createElement('div');
+    win.id = 'meetmate-boss-game';
+    win.style.cssText = `position:fixed;top:76px;left:24px;width:236px;padding:10px;border-radius:12px;background:rgba(15,23,42,0.94);border:1px solid rgba(56,189,248,0.48);box-shadow:0 12px 32px rgba(0,0,0,0.55);color:#f8fafc;z-index:2147483646;display:flex;flex-direction:column;gap:7px;font-family:system-ui,sans-serif;user-select:none;transform:scale(${sc});transform-origin:top left;opacity:${op};`;
+
+    const hdr = document.createElement('div');
+    hdr.style.cssText = 'display:flex;align-items:center;justify-content:space-between;font-size:12px;font-weight:800;color:#7dd3fc;gap:6px;';
+    const scoreLbl = document.createElement('span');
+    scoreLbl.textContent = '🎮 Гра';
+    const btns = document.createElement('div');
+    btns.style.cssText = 'display:flex;gap:4px;';
+    const minBtn = document.createElement('button');
+    minBtn.type = 'button'; minBtn.textContent = '—'; minBtn.title = 'Згорнути (зберегти гру)';
+    minBtn.style.cssText = 'border:none;background:rgba(56,189,248,0.22);color:#e0f2fe;border-radius:6px;width:22px;height:22px;cursor:pointer;font-weight:900;';
+    minBtn.addEventListener('click', () => { win.style.display = 'none'; pill.style.display = 'flex'; });
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button'; closeBtn.textContent = '✕'; closeBtn.title = 'Закрити';
+    closeBtn.style.cssText = 'border:none;background:rgba(244,63,94,0.25);color:#fecdd3;border-radius:6px;width:22px;height:22px;cursor:pointer;font-weight:800;';
+    closeBtn.addEventListener('click', () => {
+      if (win._cleanup) try { win._cleanup(); } catch (_) {}
+      win.remove();
+      pill.style.display = 'none';
+    });
+    btns.append(minBtn, closeBtn);
+    hdr.append(scoreLbl, btns);
+    win.appendChild(hdr);
+    makeFloatingDraggable(win, hdr);
+
+    const bodyBox = document.createElement('div');
+    bodyBox.style.cssText = 'display:flex;flex-direction:column;gap:6px;';
+    win.appendChild(bodyBox);
+
+    if (kind === 'snake') {
+      const cv = document.createElement('canvas');
+      cv.width = 208; cv.height = 208;
+      cv.style.cssText = 'width:100%;height:auto;border-radius:8px;background:#020617;border:1px solid rgba(34,211,238,0.25);';
+      const ctx = cv.getContext('2d');
+      const grid = 13, cell = 16;
+      let snake = [{ x: 6, y: 6 }, { x: 5, y: 6 }];
+      let dir = { x: 1, y: 0 }, nextDir = { x: 1, y: 0 };
+      let food = { x: 9, y: 6 }, scVal = 0;
+      const putFood = () => { food = { x: Math.floor(Math.random() * grid), y: Math.floor(Math.random() * grid) }; };
+      const resetSnake = () => { snake = [{ x: 6, y: 6 }, { x: 5, y: 6 }]; dir = { x: 1, y: 0 }; nextDir = { x: 1, y: 0 }; scVal = 0; putFood(); };
+      const paint = () => {
+        if (!ctx) return;
+        ctx.fillStyle = '#020617'; ctx.fillRect(0, 0, cv.width, cv.height);
+        ctx.fillStyle = '#f43f5e'; ctx.fillRect(food.x * cell + 2, food.y * cell + 2, cell - 4, cell - 4);
+        snake.forEach((p, idx) => {
+          ctx.fillStyle = idx === 0 ? '#22d3ee' : '#0891b2';
+          ctx.fillRect(p.x * cell + 1, p.y * cell + 1, cell - 2, cell - 2);
+        });
+        scoreLbl.textContent = `🐍 Змійка · ${scVal}`;
+      };
+      const tick = () => {
+        if (win.style.display === 'none') return;
+        dir = nextDir;
+        const head = { x: (snake[0].x + dir.x + grid) % grid, y: (snake[0].y + dir.y + grid) % grid };
+        if (snake.some(s => s.x === head.x && s.y === head.y)) { resetSnake(); paint(); return; }
+        snake.unshift(head);
+        if (head.x === food.x && head.y === food.y) { scVal++; putFood(); } else snake.pop();
+        paint();
+      };
+      const timer = setInterval(tick, 180);
+      const setD = (x, y) => { if (dir.x === -x && dir.y === -y) return; nextDir = { x, y }; };
+      const onKey = e => {
+        if (win.style.display === 'none') return;
+        const tag = String(e.target && e.target.tagName || '').toUpperCase();
+        if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+        if (e.key === 'ArrowLeft' || e.key === 'a') { e.preventDefault(); setD(-1, 0); }
+        else if (e.key === 'ArrowRight' || e.key === 'd') { e.preventDefault(); setD(1, 0); }
+        else if (e.key === 'ArrowUp' || e.key === 'w') { e.preventDefault(); setD(0, -1); }
+        else if (e.key === 'ArrowDown' || e.key === 's') { e.preventDefault(); setD(0, 1); }
+      };
+      document.addEventListener('keydown', onKey);
+      win._cleanup = () => { clearInterval(timer); document.removeEventListener('keydown', onKey); };
+      const pad = document.createElement('div');
+      pad.style.cssText = 'display:grid;grid-template-columns:repeat(4,1fr);gap:4px;';
+      [['←', -1, 0], ['↑', 0, -1], ['↓', 0, 1], ['→', 1, 0]].forEach(([lbl, dx, dy]) => {
+        const b = document.createElement('button');
+        b.type = 'button'; b.textContent = lbl;
+        b.style.cssText = 'padding:6px 0;border-radius:6px;border:1px solid rgba(255,255,255,0.2);background:rgba(56,189,248,0.16);color:#f8fafc;font-weight:800;cursor:pointer;';
+        b.addEventListener('click', () => setD(dx, dy));
+        pad.appendChild(b);
+      });
+      paint();
+      bodyBox.append(cv, pad);
+    } else if (kind === 'ttt') {
+      let cells = Array(9).fill('');
+      let over = false;
+      scoreLbl.textContent = '❌⭕ Хрестики-нулики';
+      const statusEl = document.createElement('div');
+      statusEl.style.cssText = 'font-size:11px;color:#cbd5e1;text-align:center;';
+      statusEl.textContent = 'Твій хід (X)';
+      const gridEl = document.createElement('div');
+      gridEl.style.cssText = 'display:grid;grid-template-columns:repeat(3,1fr);gap:5px;';
+      const wins = [[0,1,2],[3,4,5],[6,7,8],[0,3,6],[1,4,7],[2,5,8],[0,4,8],[2,4,6]];
+      const winner = b => { for (const [a,c,d] of wins) if (b[a] && b[a]===b[c] && b[a]===b[d]) return b[a]; return b.includes('') ? '' : 'draw'; };
+      const drawTtt = () => {
+        gridEl.replaceChildren(...cells.map((v, i) => {
+          const btn = document.createElement('button');
+          btn.type = 'button'; btn.textContent = v;
+          btn.style.cssText = `height:56px;border-radius:8px;border:1px solid rgba(255,255,255,0.18);background:#1e293b;color:${v==='X'?'#38bdf8':'#fb7185'};font-size:22px;font-weight:900;cursor:pointer;`;
+          btn.addEventListener('click', () => {
+            if (over || cells[i]) return;
+            cells[i] = 'X';
+            let w = winner(cells);
+            if (!w) {
+              const empty = cells.map((x, idx) => x ? -1 : idx).filter(idx => idx >= 0);
+              if (empty.length) cells[empty[Math.floor(Math.random() * empty.length)]] = 'O';
+              w = winner(cells);
+            }
+            if (w === 'X') { statusEl.textContent = '🎉 Ти виграв!'; over = true; }
+            else if (w === 'O') { statusEl.textContent = '🤖 Бот виграв!'; over = true; }
+            else if (w === 'draw') { statusEl.textContent = '🤝 Нічия!'; over = true; }
+            drawTtt();
+          });
+          return btn;
+        }));
+      };
+      const rst = document.createElement('button');
+      rst.type = 'button'; rst.textContent = '↺ Спочатку';
+      rst.style.cssText = 'padding:5px;border-radius:6px;border:1px solid rgba(255,255,255,0.18);background:rgba(255,255,255,0.06);color:#cbd5e1;font-size:11px;cursor:pointer;';
+      rst.addEventListener('click', () => { cells = Array(9).fill(''); over = false; statusEl.textContent = 'Твій хід (X)'; drawTtt(); });
+      drawTtt();
+      bodyBox.append(statusEl, gridEl, rst);
+    } else if (kind === 'pong') {
+      const cv = document.createElement('canvas');
+      cv.width = 216; cv.height = 170;
+      cv.style.cssText = 'width:100%;height:auto;border-radius:8px;background:#020617;border:1px solid rgba(34,211,238,0.25);touch-action:none;';
+      const ctx = cv.getContext('2d');
+      let py = 65, by = 65, bx = 108, bcy = 85, vx = 2.6, vy = 2.0, ps = 0, bs = 0;
+      const moveP = e => {
+        const r = cv.getBoundingClientRect();
+        py = Math.max(0, Math.min(cv.height - 40, ((e.clientY - r.top) / (r.height || 1)) * cv.height - 20));
+      };
+      cv.addEventListener('pointermove', moveP);
+      cv.addEventListener('pointerdown', moveP);
+      const timer = setInterval(() => {
+        if (win.style.display === 'none' || !ctx) return;
+        bx += vx; bcy += vy;
+        if (bcy < 5 || bcy > cv.height - 5) vy = -vy;
+        by += ((bcy - 20) - by) * 0.1;
+        by = Math.max(0, Math.min(cv.height - 40, by));
+        if (bx < 14 && bcy >= py && bcy <= py + 40) vx = Math.abs(vx);
+        if (bx > cv.width - 14 && bcy >= by && bcy <= by + 40) vx = -Math.abs(vx);
+        if (bx < 0) { bs++; bx = cv.width / 2; bcy = cv.height / 2; vx = 2.6; }
+        if (bx > cv.width) { ps++; bx = cv.width / 2; bcy = cv.height / 2; vx = -2.6; }
+        ctx.fillStyle = '#020617'; ctx.fillRect(0, 0, cv.width, cv.height);
+        ctx.fillStyle = '#22d3ee'; ctx.fillRect(6, py, 6, 40);
+        ctx.fillStyle = '#fb7185'; ctx.fillRect(cv.width - 12, by, 6, 40);
+        ctx.fillStyle = '#f8fafc'; ctx.beginPath(); ctx.arc(bx, bcy, 4.5, 0, Math.PI * 2); ctx.fill();
+        scoreLbl.textContent = `🏓 ${ps} : ${bs}`;
+      }, 24);
+      win._cleanup = () => clearInterval(timer);
+      const hint = document.createElement('div');
+      hint.textContent = 'Води пальцем/мишкою по полю';
+      hint.style.cssText = 'font-size:10.5px;color:#94a3b8;text-align:center;';
+      bodyBox.append(cv, hint);
+    } else {
+      // Classic 2048
+      const gridEl = document.createElement('div');
+      gridEl.style.cssText = 'display:grid;grid-template-columns:repeat(4,1fr);gap:4px;background:rgba(2,6,23,0.75);padding:5px;border-radius:8px;';
+      let board = Array(16).fill(0), score = 0;
+      const tileColors = {
+        0: ['#1e293b', '#64748b'], 2: ['#334155', '#f8fafc'], 4: ['#0e7490', '#ecfeff'],
+        8: ['#0284c7', '#fff'], 16: ['#2563eb', '#fff'], 32: ['#7c3aed', '#fff'],
+        64: ['#c026d3', '#fff'], 128: ['#db2777', '#fff'], 256: ['#ea580c', '#fff'],
+        512: ['#d97706', '#fff'], 1024: ['#16a34a', '#fff'], 2048: ['#eab308', '#0f172a']
+      };
+      const spawn = () => {
+        const empty = []; board.forEach((v, i) => { if (v === 0) empty.push(i); });
+        if (empty.length) board[empty[Math.floor(Math.random() * empty.length)]] = Math.random() < 0.9 ? 2 : 4;
+      };
+      const draw = () => {
+        scoreLbl.textContent = `🎮 2048 · ${score}`;
+        gridEl.replaceChildren(...board.map(v => {
+          const c = document.createElement('div');
+          const [bg, fg] = tileColors[v] || ['#eab308', '#0f172a'];
+          c.textContent = v ? String(v) : '';
+          c.style.cssText = `height:44px;border-radius:6px;background:${bg};color:${fg};display:flex;align-items:center;justify-content:center;font-weight:800;font-size:${v >= 1024 ? 12 : 15}px;`;
+          return c;
+        }));
+      };
+      const slideLine = arr => {
+        const nz = arr.filter(Boolean), out = [];
+        for (let i = 0; i < nz.length; i++) {
+          if (nz[i] === nz[i + 1]) { const val = nz[i] * 2; score += val; out.push(val); i++; }
+          else out.push(nz[i]);
+        }
+        while (out.length < 4) out.push(0);
+        return out;
+      };
+      const move = dir => {
+        const before = board.join(',');
+        if (dir === 'left' || dir === 'right') {
+          for (let r = 0; r < 4; r++) {
+            let row = board.slice(r * 4, r * 4 + 4);
+            if (dir === 'right') row.reverse();
+            row = slideLine(row);
+            if (dir === 'right') row.reverse();
+            for (let c = 0; c < 4; c++) board[r * 4 + c] = row[c];
+          }
+        } else {
+          for (let c = 0; c < 4; c++) {
+            let col = [board[c], board[c + 4], board[c + 8], board[c + 12]];
+            if (dir === 'down') col.reverse();
+            col = slideLine(col);
+            if (dir === 'down') col.reverse();
+            for (let r = 0; r < 4; r++) board[r * 4 + c] = col[r];
+          }
+        }
+        if (board.join(',') !== before) { spawn(); draw(); }
+      };
+      const pad = document.createElement('div');
+      pad.style.cssText = 'display:grid;grid-template-columns:repeat(4,1fr);gap:4px;';
+      [['left', '←'], ['up', '↑'], ['down', '↓'], ['right', '→']].forEach(([d, lbl]) => {
+        const b = document.createElement('button');
+        b.type = 'button'; b.textContent = lbl;
+        b.style.cssText = 'padding:6px 0;border-radius:6px;border:1px solid rgba(255,255,255,0.2);background:rgba(56,189,248,0.16);color:#f8fafc;font-weight:800;cursor:pointer;';
+        b.addEventListener('click', () => move(d));
+        pad.appendChild(b);
+      });
+      const rstBtn = document.createElement('button');
+      rstBtn.type = 'button'; rstBtn.textContent = '↺ Нова гра';
+      rstBtn.style.cssText = 'padding:4px;border-radius:6px;border:1px solid rgba(255,255,255,0.18);background:rgba(255,255,255,0.06);color:#cbd5e1;font-size:11px;cursor:pointer;';
+      rstBtn.addEventListener('click', () => { board = Array(16).fill(0); score = 0; spawn(); spawn(); draw(); });
+      const onKey = e => {
+        if (win.style.display === 'none') return;
+        const tag = String(e.target && e.target.tagName || '').toUpperCase();
+        if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+        const map = { ArrowLeft: 'left', a: 'left', ArrowRight: 'right', d: 'right', ArrowUp: 'up', w: 'up', ArrowDown: 'down', s: 'down' };
+        if (map[e.key]) { e.preventDefault(); move(map[e.key]); }
+      };
+      document.addEventListener('keydown', onKey);
+      win._cleanup = () => document.removeEventListener('keydown', onKey);
+      spawn(); spawn(); draw();
+      bodyBox.append(gridEl, pad, rstBtn);
+    }
+
+    document.body.appendChild(win);
   }
 
   function toggleBossGame() {
-    let win = document.getElementById('meetmate-boss-game');
-    if (win) {
-      const next = win.style.display === 'none' ? 'flex' : 'none';
-      win.style.display = next;
-      return;
-    }
-    win = document.createElement('div');
-    win.id = 'meetmate-boss-game';
-    win.style.cssText = 'position:fixed;top:80px;left:24px;width:224px;padding:10px;border-radius:12px;background:rgba(15,23,42,0.92);border:1px solid rgba(56,189,248,0.45);box-shadow:0 12px 32px rgba(0,0,0,0.55);color:#f8fafc;z-index:2147483646;display:flex;flex-direction:column;gap:7px;font-family:system-ui,sans-serif;user-select:none;';
-
-    const hdr = document.createElement('div');
-    hdr.style.cssText = 'display:flex;align-items:center;justify-content:space-between;font-size:12px;font-weight:800;color:#7dd3fc;';
-    const scoreLbl = document.createElement('span');
-    scoreLbl.textContent = '🎮 2048 · 0';
-    const closeBtn = document.createElement('button');
-    closeBtn.type = 'button';
-    closeBtn.textContent = '✕';
-    closeBtn.title = 'Босс-кнопка (Esc)';
-    closeBtn.style.cssText = 'border:none;background:rgba(244,63,94,0.25);color:#fecdd3;border-radius:6px;width:22px;height:22px;cursor:pointer;font-weight:800;';
-    closeBtn.addEventListener('click', () => { win.style.display = 'none'; });
-    hdr.append(scoreLbl, closeBtn);
-
-    const gridEl = document.createElement('div');
-    gridEl.style.cssText = 'display:grid;grid-template-columns:repeat(4,1fr);gap:4px;background:rgba(2,6,23,0.75);padding:5px;border-radius:8px;';
-
-    let board = Array(16).fill(0);
-    let score = 0;
-    const tileColors = {
-      0: ['#1e293b', '#64748b'], 2: ['#334155', '#f8fafc'], 4: ['#0e7490', '#ecfeff'],
-      8: ['#0284c7', '#fff'], 16: ['#2563eb', '#fff'], 32: ['#7c3aed', '#fff'],
-      64: ['#c026d3', '#fff'], 128: ['#db2777', '#fff'], 256: ['#ea580c', '#fff'],
-      512: ['#d97706', '#fff'], 1024: ['#16a34a', '#fff'], 2048: ['#eab308', '#0f172a']
-    };
-
-    const spawn = () => {
-      const empty = [];
-      board.forEach((v, i) => { if (v === 0) empty.push(i); });
-      if (!empty.length) return;
-      board[empty[Math.floor(Math.random() * empty.length)]] = Math.random() < 0.9 ? 2 : 4;
-    };
-
-    const draw = () => {
-      scoreLbl.textContent = `🎮 2048 · ${score}`;
-      const nodes = board.map(v => {
-        const c = document.createElement('div');
-        const [bg, fg] = tileColors[v] || ['#eab308', '#0f172a'];
-        c.textContent = v ? String(v) : '';
-        c.style.cssText = `height:44px;border-radius:6px;background:${bg};color:${fg};display:flex;align-items:center;justify-content:center;font-weight:800;font-size:${v >= 1024 ? 12 : 15}px;`;
-        return c;
-      });
-      gridEl.replaceChildren(...nodes);
-    };
-
-    const slideLine = arr => {
-      const nz = arr.filter(Boolean);
-      const out = [];
-      for (let i = 0; i < nz.length; i++) {
-        if (nz[i] === nz[i + 1]) {
-          const val = nz[i] * 2;
-          score += val;
-          out.push(val);
-          i++;
-        } else out.push(nz[i]);
-      }
-      while (out.length < 4) out.push(0);
-      return out;
-    };
-
-    const move = dir => {
-      const before = board.join(',');
-      if (dir === 'left' || dir === 'right') {
-        for (let r = 0; r < 4; r++) {
-          let row = board.slice(r * 4, r * 4 + 4);
-          if (dir === 'right') row.reverse();
-          row = slideLine(row);
-          if (dir === 'right') row.reverse();
-          for (let c = 0; c < 4; c++) board[r * 4 + c] = row[c];
-        }
-      } else {
-        for (let c = 0; c < 4; c++) {
-          let col = [board[c], board[c + 4], board[c + 8], board[c + 12]];
-          if (dir === 'down') col.reverse();
-          col = slideLine(col);
-          if (dir === 'down') col.reverse();
-          for (let r = 0; r < 4; r++) board[r * 4 + c] = col[r];
-        }
-      }
-      if (board.join(',') !== before) { spawn(); draw(); }
-    };
-
-    const pad = document.createElement('div');
-    pad.style.cssText = 'display:grid;grid-template-columns:repeat(4,1fr);gap:4px;';
-    [['left', '←'], ['up', '↑'], ['down', '↓'], ['right', '→']].forEach(([d, lbl]) => {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.textContent = lbl;
-      b.style.cssText = 'padding:6px 0;border-radius:6px;border:1px solid rgba(255,255,255,0.2);background:rgba(56,189,248,0.16);color:#f8fafc;font-weight:800;cursor:pointer;';
-      b.addEventListener('click', () => move(d));
-      pad.appendChild(b);
-    });
-
-    const rstBtn = document.createElement('button');
-    rstBtn.type = 'button';
-    rstBtn.textContent = '↺ Нова гра';
-    rstBtn.style.cssText = 'padding:4px;border-radius:6px;border:1px solid rgba(255,255,255,0.18);background:rgba(255,255,255,0.06);color:#cbd5e1;font-size:11px;cursor:pointer;';
-    rstBtn.addEventListener('click', () => { board = Array(16).fill(0); score = 0; spawn(); spawn(); draw(); });
-
-    if (!window.__mmBossKeyBound) {
-      window.__mmBossKeyBound = true;
-      document.addEventListener('keydown', e => {
-        const g = document.getElementById('meetmate-boss-game');
-        if (!g || g.style.display === 'none') return;
-        const tag = String(e.target && e.target.tagName || '').toUpperCase();
-        if (tag === 'INPUT' || tag === 'TEXTAREA') return;
-        if (e.key === 'Escape') { g.style.display = 'none'; return; }
-        const map = { ArrowLeft: 'left', a: 'left', ArrowRight: 'right', d: 'right', ArrowUp: 'up', w: 'up', ArrowDown: 'down', s: 'down' };
-        if (map[e.key]) { e.preventDefault(); move(map[e.key]); }
-      });
-    }
-
-    spawn(); spawn(); draw();
-    win.append(hdr, gridEl, pad, rstBtn);
-    document.body.appendChild(win);
+    openGameWindow('g2048');
   }
 
   function toggleCheatSheet() {
@@ -8575,42 +8913,39 @@
     }
     win = document.createElement('div');
     win.id = 'meetmate-cheat-sheet';
-    win.style.cssText = 'position:fixed;bottom:84px;left:24px;width:250px;padding:10px;border-radius:12px;background:rgba(15,23,42,0.88);border:1px solid rgba(56,189,248,0.4);box-shadow:0 10px 28px rgba(0,0,0,0.5);color:#f8fafc;z-index:2147483646;display:flex;flex-direction:column;gap:6px;font-family:system-ui,sans-serif;';
+    win.style.cssText = 'position:fixed;bottom:84px;left:24px;width:320px;height:270px;min-width:220px;min-height:190px;max-width:90vw;max-height:85vh;resize:both;overflow:hidden;padding:10px;border-radius:12px;background:rgba(15,23,42,0.92);border:1px solid rgba(56,189,248,0.45);box-shadow:0 12px 32px rgba(0,0,0,0.55);color:#f8fafc;z-index:2147483646;display:flex;flex-direction:column;gap:6px;font-family:system-ui,sans-serif;';
 
     const hdr = document.createElement('div');
-    hdr.style.cssText = 'display:flex;align-items:center;justify-content:space-between;font-size:12px;font-weight:800;color:#7dd3fc;';
+    hdr.style.cssText = 'display:flex;align-items:center;justify-content:space-between;font-size:12px;font-weight:800;color:#7dd3fc;flex-shrink:0;';
     const title = document.createElement('span');
-    title.textContent = '📝 Шпаргалка (Meet ↔ Zoom)';
+    title.textContent = '📝 Шпаргалка (тягни за шапку / кут)';
     const closeBtn = document.createElement('button');
-    closeBtn.type = 'button';
-    closeBtn.textContent = '✕';
-    closeBtn.style.cssText = 'border:none;background:rgba(244,63,94,0.25);color:#fecdd3;border-radius:6px;width:22px;height:22px;cursor:pointer;font-weight:800;';
+    closeBtn.type = 'button'; closeBtn.textContent = '✕';
+    closeBtn.style.cssText = 'border:none;background:rgba(244,63,94,0.25);color:#fecdd3;border-radius:6px;width:22px;height:22px;cursor:pointer;font-weight:800;flex-shrink:0;';
     closeBtn.addEventListener('click', () => { win.style.display = 'none'; });
     hdr.append(title, closeBtn);
+    makeFloatingDraggable(win, hdr);
 
     const searchInp = document.createElement('input');
     searchInp.type = 'search';
     searchInp.placeholder = '🔍 Пошук по рядках...';
-    searchInp.style.cssText = 'font-size:11.5px;padding:4px 7px;border-radius:7px;border:1px solid rgba(255,255,255,0.18);background:rgba(2,6,23,0.75);color:#f8fafc;';
+    searchInp.style.cssText = 'font-size:11.5px;padding:5px 7px;border-radius:7px;border:1px solid rgba(255,255,255,0.18);background:rgba(2,6,23,0.75);color:#f8fafc;flex-shrink:0;';
 
     const area = document.createElement('textarea');
-    area.rows = 7;
     area.placeholder = 'Формули, дати, відповіді...\nЗберігається автоматично для Meet і Zoom.';
-    area.style.cssText = 'font-size:11.5px;line-height:1.4;padding:6px;border-radius:7px;border:1px solid rgba(255,255,255,0.18);background:rgba(2,6,23,0.7);color:#e2e8f0;resize:vertical;min-height:100px;';
+    area.style.cssText = 'flex:1;width:100%;font-size:12px;line-height:1.45;padding:7px;border-radius:7px;border:1px solid rgba(255,255,255,0.18);background:rgba(2,6,23,0.72);color:#e2e8f0;resize:none;box-sizing:border-box;';
     try {
       area.value = (typeof GM_getValue === 'function') ? String(GM_getValue('meetmate_cheat_notes', '') || '') : (localStorage.getItem('meetmate_cheat_notes') || '');
     } catch (_) {}
-
-    const saveNotes = () => {
+    area.addEventListener('input', () => {
       try {
         if (typeof GM_setValue === 'function') GM_setValue('meetmate_cheat_notes', area.value);
         else localStorage.setItem('meetmate_cheat_notes', area.value);
       } catch (_) {}
-    };
-    area.addEventListener('input', saveNotes);
+    });
 
     const resBox = document.createElement('div');
-    resBox.style.cssText = 'display:none;max-height:70px;overflow-y:auto;font-size:11px;color:#a5f3fc;background:rgba(14,165,233,0.12);padding:4px 6px;border-radius:6px;white-space:pre-wrap;';
+    resBox.style.cssText = 'display:none;max-height:70px;overflow-y:auto;font-size:11px;color:#a5f3fc;background:rgba(14,165,233,0.12);padding:4px 6px;border-radius:6px;white-space:pre-wrap;flex-shrink:0;';
     searchInp.addEventListener('input', () => {
       const q = searchInp.value.trim().toLowerCase();
       if (!q) { resBox.style.display = 'none'; return; }
@@ -8620,8 +8955,8 @@
     });
 
     const opSlider = document.createElement('input');
-    opSlider.type = 'range'; opSlider.min = '25'; opSlider.max = '100'; opSlider.value = '88';
-    opSlider.style.width = '100%';
+    opSlider.type = 'range'; opSlider.min = '25'; opSlider.max = '100'; opSlider.value = '92';
+    opSlider.style.cssText = 'width:100%;flex-shrink:0;';
     opSlider.title = 'Прозорість шпаргалки';
     opSlider.addEventListener('input', () => { win.style.opacity = String(Number(opSlider.value) / 100); });
 
