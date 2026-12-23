@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      4.2.0
+// @version      4.3.0
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -1457,6 +1457,35 @@
     proPanel.style.cssText = 'display:flex;flex-direction:column;gap:8px;border:1px solid rgba(56,189,248,0.35);border-radius:10px;padding:10px;background:rgba(14,165,233,0.06);';
     const proTitle = document.createElement('div');
     proTitle.textContent = '⚡ Просунуті налаштування (живий тюнінг)';
+    const skinRow = document.createElement('div');
+    skinRow.className = 'mm-span-full';
+    skinRow.style.cssText = 'display:flex;align-items:center;gap:6px;padding:6px 8px;border-radius:9px;background:rgba(15,23,42,0.55);border:1px solid rgba(56,189,248,0.28);';
+    const skinLbl = document.createElement('span');
+    skinLbl.textContent = '🖥 Вид інтерфейсу:';
+    skinLbl.style.cssText = 'font-size:11.5px;font-weight:700;color:#e0f2fe;flex:1;';
+    const skinBtns = [];
+    const syncSkinBtns = active => {
+      skinBtns.forEach(([k, b]) => {
+        const on = k === String(active || '1');
+        b.style.borderColor = on ? 'rgba(56,189,248,0.95)' : 'rgba(255,255,255,0.18)';
+        b.style.background = on ? 'rgba(14,165,233,0.32)' : 'rgba(255,255,255,0.05)';
+      });
+    };
+    skinRow.appendChild(skinLbl);
+    [['1', '1 · Класичний'], ['2', '2 · Футуристичний ПК']].forEach(([sk, sl]) => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'quick-btn';
+      b.style.cssText = 'padding:5px 9px;font-size:11px;font-weight:700;';
+      b.textContent = sl;
+      b.addEventListener('click', () => {
+        syncSkinBtns(sk);
+        saveUiTheme({ uiSkin: sk });
+        try { setChipPetMood('ok', 1200, 'settings'); } catch (_) {}
+      });
+      skinBtns.push([sk, b]);
+      skinRow.appendChild(b);
+    });
+    syncSkinBtns(curInitTheme.uiSkin || '1');
     proTitle.style.cssText = 'font-size:12px;font-weight:800;color:#7dd3fc;';
 
     const makeProSlider = (labelTxt, min, max, step, val, unit, onInput) => {
@@ -1761,7 +1790,34 @@
     const pGameScale = makeProSlider('Розмір вікна гри', 75, 150, 5, Number(curInitTheme.gameScalePct) || 100, '%', v => saveUiTheme({ gameScalePct: v }));
     const pGameOp = makeProSlider('Прозорість вікна гри', 40, 100, 5, Number(curInitTheme.gameOpacityPct) || 95, '%', v => saveUiTheme({ gameOpacityPct: v }));
     const swGameAutoHide = makeSimpleSw('Згортати гру при виклику на ім’я', curInitTheme.gameAutoHideOnCall !== false, v => saveUiTheme({ gameAutoHideOnCall: v }));
-    gameWinBody.append(pGameScale.el, pGameOp.el, swGameAutoHide);
+    const inpModeRow = document.createElement('div');
+    inpModeRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:4px;align-items:center;';
+    const inpModeLbl = document.createElement('div');
+    inpModeLbl.textContent = 'Керування іграми:';
+    inpModeLbl.style.cssText = 'font-size:11px;color:#cbd5e1;width:100%;';
+    inpModeRow.appendChild(inpModeLbl);
+    const inpBtns = [];
+    const syncInpBtns = active => {
+      inpBtns.forEach(([k, b]) => {
+        const on = k === (active || 'auto');
+        b.style.borderColor = on ? 'rgba(56,189,248,0.95)' : 'rgba(255,255,255,0.16)';
+        b.style.background = on ? 'rgba(14,165,233,0.28)' : 'rgba(255,255,255,0.05)';
+      });
+    };
+    [['auto', 'Авто'], ['keyboard', 'Клавіатура'], ['mouse', 'Миша'], ['touch', 'Сенсор']].forEach(([k, lbl]) => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'quick-btn';
+      b.style.cssText = 'flex:1;min-width:54px;padding:4px 5px;font-size:10.5px;';
+      b.textContent = lbl;
+      b.addEventListener('click', () => {
+        syncInpBtns(k);
+        saveUiTheme({ gameInputMode: k });
+      });
+      inpBtns.push([k, b]);
+      inpModeRow.appendChild(b);
+    });
+    syncInpBtns(curInitTheme.gameInputMode || 'auto');
+    gameWinBody.append(pGameScale.el, pGameOp.el, swGameAutoHide, inpModeRow);
     gameWinDetails.append(gameWinSum, gameWinBody);
 
     const gamePickDetails = document.createElement('details');
@@ -1874,7 +1930,7 @@
     });
 
     proPanel.append(
-      proTitle,
+      proTitle, skinRow,
       secLogic, pCooldown.el, pRollCd.el,
       secVad, pVad.el, pSil.el, pMax.el,
       secStyle, pBlur.el, pRad.el, pBorder.el, pGlow.el, fontRow, fontFileRow, accPicker.el,
@@ -2315,9 +2371,41 @@
         const tgChipShake = makeToggleSwitch('Тремтіння при тривозі', cur.chipPetShake !== false, v => saveUiTheme({ chipPetShake: v }));
         const sChipBlink = makeSlider('Інтервал моргання', 2, 7, Number(cur.chipPetBlinkSec) || 3.5, 'с', v => saveUiTheme({ chipPetBlinkSec: v }));
 
+        const chipRxDetails = document.createElement('details');
+        chipRxDetails.style.cssText = 'border:1px solid rgba(255,255,255,0.12);border-radius:8px;padding:5px 7px;background:rgba(2,6,23,0.35);';
+        const chipRxSum = document.createElement('summary');
+        chipRxSum.textContent = '🎛 Точні реакції Чіпа на дії';
+        chipRxSum.style.cssText = 'cursor:pointer;font-size:11px;font-weight:700;color:#93c5fd;user-select:none;';
+        const chipRxBody = document.createElement('div');
+        chipRxBody.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:4px 8px;margin-top:6px;font-size:11px;';
+        const curRx = { captions: true, name: true, keyword: true, game: true, settings: true, tg: true, ...(cur.chipReactions || {}) };
+        [
+          ['captions', 'Субтитри / мовлення'],
+          ['name', 'Виклик на ім’я'],
+          ['keyword', 'Тести / ключові'],
+          ['game', 'Ігри / шпаргалка'],
+          ['settings', 'Налаштування'],
+          ['tg', 'Команди Telegram']
+        ].forEach(([rk, rlbl]) => {
+          const lr = document.createElement('label');
+          lr.style.cssText = 'display:flex;align-items:center;gap:5px;cursor:pointer;color:#e2e8f0;';
+          const ck = document.createElement('input');
+          ck.type = 'checkbox';
+          ck.checked = curRx[rk] !== false;
+          ck.addEventListener('change', () => {
+            const latest = loadUiTheme();
+            const nx = { captions: true, name: true, keyword: true, game: true, settings: true, tg: true, ...(latest.chipReactions || {}) };
+            nx[rk] = ck.checked;
+            saveUiTheme({ chipReactions: nx });
+          });
+          lr.append(ck, document.createTextNode(rlbl));
+          chipRxBody.appendChild(lr);
+        });
+        chipRxDetails.append(chipRxSum, chipRxBody);
+
         thBody.append(
           sScale, sOp, sBr, cornerRow, bgRow,
-          chipPetSep, tgChipPet.el, tgChipBlink.el, tgChipShake.el, sChipBlink, sChipSize, chipCornerRow,
+          chipPetSep, tgChipPet.el, tgChipBlink.el, tgChipShake.el, sChipBlink, sChipSize, chipCornerRow, chipRxDetails,
           stSep,
           tgImg.el, stImgRow, sStSize, sStOp, sStX, sStY,
           tgAnim.el, stAnimRow, sAnSize, sAnOp, sAnX, sAnY,
@@ -2922,6 +3010,7 @@
       if (STATE.whisperBtn) STATE.whisperBtn.style.display = CONFIG.PC_MODE ? '' : 'none';
       if (!CONFIG.PC_MODE && STATE.whisperActive) stopWhisperTabListener();
       setStatus('Налаштування збережено', 'active');
+      try { setChipPetMood('ok', 1800, 'settings'); } catch (_) {}
     });
 
     openSchedBtn.addEventListener('click', () => {
@@ -4384,7 +4473,7 @@
       if (STATE.lessonTranscript.length > 600) STATE.lessonTranscript.shift();
     }
     console.debug('[MeetMate] Caption:', line);
-    try { setChipPetMood(/^ви\b|ілля/i.test(line) ? 'talk' : 'listen', 2200); } catch (_) {}
+    try { setChipPetMood(/^ви(?![\p{L}])/iu.test(line) ? 'talk' : 'listen', 2400, 'captions'); } catch (_) {}
 
     const prevBufLine = STATE.buffer.length >= 2 ? STATE.buffer[STATE.buffer.length - 2].text : '';
     const matches = getMatches(line);
@@ -5726,7 +5815,10 @@
     enabledGames: { g2048: true, snake: true, ttt: true, pong: true, mines: true, react: true },
     chipPetBlink: true,
     chipPetShake: true,
-    chipPetBlinkSec: 3.5
+    chipPetBlinkSec: 3.5,
+    chipReactions: { captions: true, name: true, keyword: true, game: true, settings: true, tg: true },
+    gameInputMode: 'auto',
+    uiSkin: '1'
   };
   function loadUiTheme() {
     try {
@@ -6531,6 +6623,27 @@
             ${ff ? `font-family: ${ff} !important;` : ''}
           }
           .quick-btn:hover, .btn:hover { border-color: ${acc} !important; }
+          ${String(theme.uiSkin || '1') === '2' ? `
+          .panel, .quick-island, .settings-card, .sched-card, .hud {
+            background: linear-gradient(160deg, rgba(6,10,18,0.95) 0%, rgba(11,17,30,0.93) 100%) !important;
+            border: 1px solid rgba(56,189,248,0.28) !important;
+            border-top: 2px solid ${acc} !important;
+            box-shadow: 0 18px 48px rgba(0,0,0,0.68), inset 0 1px 0 rgba(255,255,255,0.06) !important;
+            border-radius: 10px !important;
+          }
+          .quick-btn, .btn, button {
+            border-radius: 7px !important;
+            letter-spacing: 0.015em !important;
+            transition: transform .12s ease, border-color .15s ease, background .15s ease !important;
+          }
+          .quick-btn:active, .btn:active { transform: scale(0.97) !important; }
+          .settings-title {
+            text-transform: uppercase !important;
+            letter-spacing: 0.08em !important;
+            font-size: 12.5px !important;
+            color: ${acc} !important;
+          }
+          ` : ''}
           ${theme.settingsMode === 'advanced' ? '' : '.mm-pc-cursor-only { display: none !important; }'}
           ${theme.widePcUi ? `
           .settings-card {
@@ -6857,7 +6970,7 @@
     const isUrgentExam = matches.keywords.some(k => URGENT_EXAM_RE.test(k));
     if (hasName) {
       try { playAlertSound(); } catch (_) {}
-      try { hideBossOverlaysInstant(); setChipPetMood('panic', 12000); } catch (_) {}
+      try { hideBossOverlaysInstant(); setChipPetMood('panic', 12000, 'name'); } catch (_) {}
       const isFollowup = Boolean(matches._followup);
       const sinceName = timestamp - STATE.lastNameTriggerAt;
       const lineAddedNewInfo = isFollowup || isUrgentExam || /\?|відповідай|ти тут|зайди|зроби|скільки/i.test(line);
@@ -6874,7 +6987,7 @@
       STATE.lastTriggeredNameLine = line;
       pushDiagLog(isFollowup ? 'Питання після імені (автопідхоплення)' : `Тригер імені: ${matches.names.join(', ')}`);
     } else if (isUrgentExam) {
-      try { setChipPetMood('alert', 10000); } catch (_) {}
+      try { setChipPetMood('alert', 10000, 'keyword'); } catch (_) {}
       const freshKeywords = matches.keywords.filter(k => {
         const last = STATE.keywordLastFired.get(k) || 0;
         return timestamp - last >= 15000;
@@ -7111,9 +7224,9 @@
       if (button.disabled) return false;
       const label = normalizeText(`${button.getAttribute('aria-label') || ''} ${button.getAttribute('title') || ''} ${button.innerText || ''}`).toLocaleLowerCase('uk-UA');
       const matchesCaption = /(субтитр|caption|subtitle|титр)/i.test(label);
-      const isTranslateOnly = /(перекласти|translate)/i.test(label) && !/субтитр|caption/i.test(label);
-      const startsWithTurnOff = /^(вимкнути|turn off|disable|отключить|сховати)\b/i.test(label);
-      return matchesCaption && !isTranslateOnly && !startsWithTurnOff;
+      const isSettingsOrLang = /(налаштування|настройки|settings|мова|language|переклад|translate|колір|розмір шрифту)/i.test(label);
+      const startsWithTurnOff = /^(вимкнути|turn off|disable|отключить|сховати)/i.test(label);
+      return matchesCaption && !isSettingsOrLang && !startsWithTurnOff;
     }) || null;
   }
 
@@ -7124,6 +7237,13 @@
     if (existingRoot) {
       STATE.captionsConfirmedOn = true;
       return;
+    }
+    // Never poke Meet's captions button while Meet's Settings dialog is already open
+    if (!IS_ZOOM) {
+      const dlg = document.querySelector('[role="dialog"]');
+      if (dlg && /налаштування|мова зустрічі|настройки субтитров|captions/i.test(dlg.textContent || '')) {
+        return;
+      }
     }
 
     let target = findCaptionsButton();
@@ -8531,11 +8651,16 @@
     return svg;
   }
 
-  function setChipPetMood(mood, tempMs = 0) {
+  function setChipPetMood(mood, tempMs = 0, reactionKey = '') {
+    const t = loadUiTheme();
+    if (reactionKey) {
+      const rx = { captions: true, name: true, keyword: true, game: true, settings: true, tg: true, ...(t.chipReactions || {}) };
+      if (rx[reactionKey] === false) return;
+    }
     STATE._chipMood = mood;
     if (tempMs > 0) STATE._chipMoodUntil = NOW() + tempMs;
     else if (mood === 'chill' || mood === 'sleep') STATE._chipMoodUntil = 0;
-    try { applyChipPet(loadUiTheme()); } catch (_) {}
+    try { applyChipPet(t); } catch (_) {}
   }
 
   function applyChipPet(t = loadUiTheme()) {
@@ -8564,22 +8689,23 @@
     }
     const shake = (mood === 'panic' && t.chipPetShake !== false) ? 'translateX(3px)' : 'none';
     el.style.cssText = `position:fixed;${posCss}width:${sz}px;height:${sz}px;z-index:2147483641;pointer-events:none;user-select:none;filter:drop-shadow(0 4px 10px rgba(0,0,0,0.45));transform:${shake};transition:transform .12s ease;`;
-    const key = `${mood}:${STATE._chipScreenOff ? 1 : 0}`;
-    if (el.dataset.mood !== key) {
-      el.dataset.mood = key;
-      el.replaceChildren(createChipPetSvg(mood, Boolean(STATE._chipScreenOff)));
+    if (el.dataset.mood !== mood) {
+      el.dataset.mood = mood;
+      el.replaceChildren(createChipPetSvg(mood, false));
     }
-    if (!STATE._chipBlinkTimer && t.chipPetBlink !== false) {
+    if (STATE._chipBlinkTimer) { clearInterval(STATE._chipBlinkTimer); STATE._chipBlinkTimer = null; }
+    if (t.chipPetBlink !== false) {
       const ivMs = Math.max(2000, Math.min(7000, (Number(t.chipPetBlinkSec) || 3.5) * 1000));
       STATE._chipBlinkTimer = setInterval(() => {
         const curT = loadUiTheme();
-        if (!curT.chipPetEnabled || curT.chipPetBlink === false) return;
-        STATE._chipScreenOff = true;
-        applyChipPet(curT);
-        setTimeout(() => {
-          STATE._chipScreenOff = false;
-          applyChipPet(loadUiTheme());
-        }, 140);
+        const node = document.getElementById('meetmate-chip-pet');
+        if (!node || !curT.chipPetEnabled || curT.chipPetBlink === false) return;
+        if (typeof node.animate === 'function') {
+          node.animate(
+            [{ opacity: 1 }, { opacity: 0.42 }, { opacity: 1 }],
+            { duration: 220, easing: 'ease-in-out' }
+          );
+        }
       }, ivMs);
     }
   }
@@ -9069,6 +9195,7 @@
       bodyBox.append(gridEl, pad, rstBtn);
     }
 
+    try { setChipPetMood('talk', 4000, 'game'); } catch (_) {}
     document.body.appendChild(win);
   }
 
@@ -9131,6 +9258,7 @@
     opSlider.title = 'Прозорість шпаргалки';
     opSlider.addEventListener('input', () => { win.style.opacity = String(Number(opSlider.value) / 100); });
 
+    try { setChipPetMood('listen', 3500, 'game'); } catch (_) {}
     win.append(hdr, searchInp, resBox, area, opSlider);
     document.body.appendChild(win);
   }
