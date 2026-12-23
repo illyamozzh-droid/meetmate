@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      4.6.0
+// @version      4.6.1
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -251,13 +251,13 @@
     for (const line of lines) {
       if (line.startsWith('//') || line.startsWith('#')) continue;
 
-      const m = /^([1-7])\s*([ABАВБ])?\s+(\d{1,2}:\d{2})\s*[-–—]\s*(\d{1,2}:\d{2})\s*\|\s*([^|]+?)\s*(?:\|\s*(https?:\/\/\S+))?$/i.exec(line);
+      const m = /^([1-7])\s*([ABАВБ])?\s+(\d{1,2}[:.]\d{2})\s*[-–—]\s*(\d{1,2}[:.]\d{2})\s*\|\s*([^|]+?)\s*(?:\|\s*(https?:\/\/\S+))?$/i.exec(line);
       if (!m) continue;
       const day = Number(m[1]);
       let week = m[2] ? m[2].toUpperCase() : '';
       if (week === 'А') week = 'A';
       if (week === 'В' || week === 'Б') week = 'B';
-      const padT = s => s.length === 4 ? '0' + s : s;
+      const padT = s => { const x = String(s).replace('.', ':'); return x.length === 4 ? '0' + x : x; };
       const start = padT(m[3]);
       const end = padT(m[4]);
       const subject = m[5].trim();
@@ -3297,7 +3297,7 @@
           'Поверни ТІЛЬКИ рядки у форматі (по одному уроку на рядок, без заголовків, без ``` і без пояснень):',
           'ДЕНЬ ПОЧАТОК-КІНЕЦЬ | ПРЕДМЕТ | ПОСИЛАННЯ',
           'Де ДЕНЬ: 1=Пн, 2=Вт, 3=Ср, 4=Чт, 5=Пт. Якщо на фото є тижні A/B (або А/Б, чисельник/знаменник, парний/непарний, верхній/нижній) — ОБОВ’ЯЗКОВО пиши 1A/1B, 2A/2B, 3A/3B...!',
-          'Час указуй ЛИШЕ якщо він чітко видно на фото. НІКОЛИ не вигадуй час, тривалість або день. Якщо час не видно — пропусти цей урок і вкажи його в окремому списку NEEDS_MANUAL_CHECK після рядків.',
+          'Час пиши через двокрапку (напр. 08.30 -> 08:30) ЛИШЕ якщо він чітко видно на фото. НІКОЛИ не вигадуй час, тривалість або день. Якщо час не видно — пропусти цей урок і вкажи його в окремому списку NEEDS_MANUAL_CHECK після рядків.',
           'Підбери ПОСИЛАННЯ зі списку нижче за назвою предмета:',
           linksText || '(список посилань порожній)',
           'Використовуй лише точні посилання зі списку. Не підбирай і не створюй URL самостійно. Якщо предмет або час не вдається впевнено прочитати — не додавай урок.'
@@ -3305,9 +3305,17 @@
         const reply = await askGemini(prompt, img, { thinkingLevel: 'medium', maxOutputTokens: 2000, timeout: 35000 });
         if (reply) {
           const clean = reply.replace(/```[a-z]*|```/gi, '').trim();
-          schedArea.value = clean.split(/\r?\n/).filter(line => /^[1-7]\s*[ABАВБ]?\s+\d{1,2}:\d{2}/i.test(line.trim())).join('\n');
-          const count = parseScheduleEditorText(clean, parseSubjectLinksText(linksText)).length;
-          schedStatus.textContent = `Розпізнано валідних уроків: ${count}. Перевір фото: уроки з нечітким часом не додані. Потім натисни «Зберегти розклад».`;
+          const matchedLines = clean
+            .split(/\r?\n/)
+            .map(l => l.trim().replace(/(\d{1,2})\.(\d{2})/g, '$1:$2'))
+            .filter(line => /^[1-7]\s*[ABАВБ]?\s+\d{1,2}:\d{2}/i.test(line));
+          schedArea.value = matchedLines.join('\n');
+          const withLinks = parseScheduleEditorText(schedArea.value, parseSubjectLinksText(linksText)).length;
+          if (matchedLines.length > 0 && withLinks === 0) {
+            schedStatus.textContent = `Розпізнано уроків: ${matchedLines.length} (без посилань). Додай посилання у «Блокнот» вище і натисни «Зберегти розклад»!`;
+          } else {
+            schedStatus.textContent = `Розпізнано уроків: ${matchedLines.length} (готово з посиланням: ${withLinks}). Перевір і натисни «Зберегти розклад».`;
+          }
         } else {
           schedStatus.textContent = 'Gemini не зміг розпізнати фото';
         }
