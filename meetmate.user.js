@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      4.3.0
+// @version      4.4.0
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -1472,7 +1472,7 @@
       });
     };
     skinRow.appendChild(skinLbl);
-    [['1', '1 · Класичний'], ['2', '2 · Футуристичний ПК']].forEach(([sk, sl]) => {
+    [['1', '1'], ['2', '2']].forEach(([sk, sl]) => {
       const b = document.createElement('button');
       b.type = 'button'; b.className = 'quick-btn';
       b.style.cssText = 'padding:5px 9px;font-size:11px;font-weight:700;';
@@ -1929,16 +1929,83 @@
       });
     });
 
+    const makeProCard = (...nodes) => {
+      const card = document.createElement('div');
+      card.className = 'mm-pro-card';
+      card.style.cssText = 'display:flex;flex-direction:column;gap:7px;padding:9px 10px;border-radius:10px;background:rgba(15,23,42,0.55);border:1px solid rgba(255,255,255,0.09);box-sizing:border-box;min-width:0;';
+      card.append(...nodes);
+      return card;
+    };
+
+    const cardLogic = makeProCard(secLogic, pCooldown.el, pRollCd.el);
+    const cardVad = makeProCard(secVad, pVad.el, pSil.el, pMax.el);
+    const cardStyle = makeProCard(secStyle, pBlur.el, pRad.el, pBorder.el, pGlow.el, fontRow, fontFileRow, accPicker.el);
+    const cardSnd = makeProCard(sndSep, sndRow, pSndVol.el);
+    const cardTrail = makeProCard(
+      (() => { const d = document.createElement('details'); d.style.cssText = 'border:1px solid rgba(255,255,255,0.1);border-radius:8px;padding:6px 8px;background:rgba(2,6,23,0.35);'; const s = document.createElement('summary'); s.textContent = '✨ Слід за курсором (для ПК)'; s.style.cssText = 'cursor:pointer;font-size:11.5px;font-weight:700;color:#7dd3fc;user-select:none;'; const b = document.createElement('div'); b.style.cssText = 'display:flex;flex-direction:column;gap:7px;margin-top:8px;'; b.append(trEnableRow, trFxRow, pTrInt.el, pTrDur.el, pTrSize.el, trPicker.el); d.append(s, b); return d; })()
+    );
+    const cardLayout = makeProCard(secLayout, pWideW.el, pGap.el, pPad.el, colRow, syncMzBtn);
+    const cardProf = makeProCard(profSep, profRow, proResetBtn);
+
+    // Dedicated visible Chip Pet settings card right inside Pro Settings too!
+    const cardChip = makeProCard(
+      (() => { const h = document.createElement('div'); h.textContent = '👾 Живий реактивний Чіп'; h.style.cssText = 'font-size:11.5px;font-weight:700;color:#7dd3fc;'; return h; })(),
+      makeSimpleSw('Увімкнути живого Чіпа', Boolean(curInitTheme.chipPetEnabled), v => saveUiTheme({ chipPetEnabled: v })),
+      makeSimpleSw('Моргання дисплея', curInitTheme.chipPetBlink !== false, v => saveUiTheme({ chipPetBlink: v })),
+      makeSimpleSw('Тремтіння при тривозі', curInitTheme.chipPetShake !== false, v => saveUiTheme({ chipPetShake: v })),
+      makeProSlider('Інтервал моргання', 2, 7, 0.5, Number(curInitTheme.chipPetBlinkSec) || 3.5, 'с', v => saveUiTheme({ chipPetBlinkSec: v })).el,
+      makeProSlider('Розмір Чіпа', 56, 160, 4, Number(curInitTheme.chipPetSize) || 88, 'px', v => saveUiTheme({ chipPetSize: v })).el,
+      (() => {
+        const cr = document.createElement('div');
+        cr.style.cssText = 'display:flex;gap:4px;';
+        [['tl', '↖ Лів-верх'], ['tr', '↗ Прав-верх'], ['bl', '↙ Лів-низ']].forEach(([k, lbl]) => {
+          const cb = document.createElement('button');
+          cb.type = 'button'; cb.className = 'quick-btn';
+          cb.style.cssText = 'flex:1;padding:4px 5px;font-size:11px;';
+          cb.textContent = lbl;
+          cb.addEventListener('click', () => saveUiTheme({ chipPetCorner: k, chipPetEnabled: true }));
+          cr.appendChild(cb);
+        });
+        return cr;
+      })(),
+      (() => {
+        const d = document.createElement('details');
+        d.style.cssText = 'border:1px solid rgba(255,255,255,0.1);border-radius:8px;padding:5px 7px;background:rgba(2,6,23,0.35);';
+        const s = document.createElement('summary');
+        s.textContent = '🎛 Точні реакції Чіпа на дії';
+        s.style.cssText = 'cursor:pointer;font-size:11px;font-weight:700;color:#93c5fd;user-select:none;';
+        const b = document.createElement('div');
+        b.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:4px 8px;margin-top:6px;font-size:11px;';
+        const crx = { captions: true, name: true, keyword: true, game: true, settings: true, tg: true, ...(curInitTheme.chipReactions || {}) };
+        [['captions', 'Субтитри / мовлення'], ['name', 'Виклик на ім’я'], ['keyword', 'Тести / ключові'], ['game', 'Ігри / шпаргалка'], ['settings', 'Налаштування'], ['tg', 'Команди Telegram']].forEach(([rk, rlbl]) => {
+          const lr = document.createElement('label');
+          lr.style.cssText = 'display:flex;align-items:center;gap:5px;cursor:pointer;color:#e2e8f0;';
+          const ck = document.createElement('input');
+          ck.type = 'checkbox'; ck.checked = crx[rk] !== false;
+          ck.addEventListener('change', () => {
+            const latest = loadUiTheme();
+            const nx = { captions: true, name: true, keyword: true, game: true, settings: true, tg: true, ...(latest.chipReactions || {}) };
+            nx[rk] = ck.checked;
+            saveUiTheme({ chipReactions: nx });
+          });
+          lr.append(ck, document.createTextNode(rlbl));
+          b.appendChild(lr);
+        });
+        d.append(s, b);
+        return d;
+      })()
+    );
+
+    proTitle.className = 'mm-span-full';
+    skinRow.className = 'mm-span-full';
+    extrasDetails.className = 'mm-span-full';
     proPanel.append(
       proTitle, skinRow,
-      secLogic, pCooldown.el, pRollCd.el,
-      secVad, pVad.el, pSil.el, pMax.el,
-      secStyle, pBlur.el, pRad.el, pBorder.el, pGlow.el, fontRow, fontFileRow, accPicker.el,
-      sndSep, sndRow, pSndVol.el,
-      (() => { const d = document.createElement('details'); d.style.cssText = 'margin-top:4px;border:1px solid rgba(255,255,255,0.12);border-radius:8px;padding:6px 8px;background:rgba(15,23,42,0.35);'; const s = document.createElement('summary'); s.textContent = '✨ Слід за курсором (для ПК)'; s.style.cssText = 'cursor:pointer;font-size:11.5px;font-weight:700;color:#7dd3fc;user-select:none;'; const b = document.createElement('div'); b.style.cssText = 'display:flex;flex-direction:column;gap:7px;margin-top:8px;'; b.append(trEnableRow, trFxRow, pTrInt.el, pTrDur.el, pTrSize.el, trPicker.el); d.append(s, b); return d; })(),
-      secLayout, pWideW.el, pGap.el, pPad.el, colRow, syncMzBtn, extrasDetails,
-      profSep, profRow,
-      proResetBtn
+      cardChip, cardLogic,
+      cardVad, cardSnd,
+      cardStyle, cardLayout,
+      cardTrail, cardProf,
+      extrasDetails
     );
 
     const applySettingsModeUi = mode => {
@@ -6625,23 +6692,43 @@
           .quick-btn:hover, .btn:hover { border-color: ${acc} !important; }
           ${String(theme.uiSkin || '1') === '2' ? `
           .panel, .quick-island, .settings-card, .sched-card, .hud {
-            background: linear-gradient(160deg, rgba(6,10,18,0.95) 0%, rgba(11,17,30,0.93) 100%) !important;
-            border: 1px solid rgba(56,189,248,0.28) !important;
-            border-top: 2px solid ${acc} !important;
-            box-shadow: 0 18px 48px rgba(0,0,0,0.68), inset 0 1px 0 rgba(255,255,255,0.06) !important;
-            border-radius: 10px !important;
+            background: #090c12 !important;
+            border: 1px solid rgba(255,255,255,0.09) !important;
+            box-shadow: 0 24px 60px rgba(0,0,0,0.78) !important;
+            border-radius: 14px !important;
+          }
+          .mm-pro-panel {
+            background: transparent !important;
+            border: none !important;
+            padding: 0 !important;
+            gap: 10px !important;
+          }
+          .mm-pro-card {
+            background: #111620 !important;
+            border: 1px solid rgba(255,255,255,0.08) !important;
+            border-left: 3px solid ${acc} !important;
+            border-radius: 12px !important;
+            padding: 12px 13px !important;
+            box-shadow: 0 6px 20px rgba(0,0,0,0.35) !important;
           }
           .quick-btn, .btn, button {
-            border-radius: 7px !important;
-            letter-spacing: 0.015em !important;
+            background: #161d2b !important;
+            border: 1px solid rgba(255,255,255,0.10) !important;
+            border-radius: 8px !important;
+            font-weight: 600 !important;
             transition: transform .12s ease, border-color .15s ease, background .15s ease !important;
+          }
+          .quick-btn:hover, .btn:hover, button:hover {
+            background: #1e283b !important;
+            border-color: ${acc} !important;
           }
           .quick-btn:active, .btn:active { transform: scale(0.97) !important; }
           .settings-title {
-            text-transform: uppercase !important;
-            letter-spacing: 0.08em !important;
-            font-size: 12.5px !important;
-            color: ${acc} !important;
+            padding-bottom: 8px !important;
+            border-bottom: 1px solid rgba(255,255,255,0.09) !important;
+            font-size: 14px !important;
+            font-weight: 800 !important;
+            color: #f8fafc !important;
           }
           ` : ''}
           ${theme.settingsMode === 'advanced' ? '' : '.mm-pc-cursor-only { display: none !important; }'}
@@ -6656,7 +6743,8 @@
             gap: ${Math.max(2, Math.min(20, Number.isFinite(Number(theme.uiGapPx)) ? Number(theme.uiGapPx) : 6))}px ${Math.max(4, Math.min(24, (Number.isFinite(Number(theme.uiGapPx)) ? Number(theme.uiGapPx) : 6) + 4))}px !important;
             align-items: start !important;
           }
-          .settings-card > .mm-span-full {
+          .settings-card > .mm-span-full,
+          .mm-pro-panel > .mm-span-full {
             grid-column: 1 / -1 !important;
           }
           .settings-card > .mm-pro-panel[style*="display: flex"] {
@@ -8267,6 +8355,11 @@
     if (!CONFIG.AUTO_JOIN || STATE.joinedForCurrentPage || isSchedulePaused()) return;
     if (isInActiveCall()) {
       STATE.joinedForCurrentPage = true;
+      if (!STATE._postJoinMuteDone) {
+        STATE._postJoinMuteDone = true;
+        setTimeout(() => { try { ensureMicAndCameraOff(); } catch (_) {} }, 900);
+        setTimeout(() => { try { ensureMicAndCameraOff(); } catch (_) {} }, 2200);
+      }
       return;
     }
     const now = NOW();
