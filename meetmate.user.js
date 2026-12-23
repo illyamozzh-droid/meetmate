@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      4.6.4
+// @version      4.7.0
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -65,6 +65,106 @@
         } catch (_) {}
       }
     });
+  }
+
+    let _mmEcoWorker = null;
+  let _mmEcoWakeLock = null;
+  let _mmEcoAudioCtx = null;
+
+  function applyEcoMode(enabled) {
+    const on = Boolean(enabled);
+    CONFIG.ECO_MODE = on;
+    try {
+      const root = STATE.shadowRoot || document.documentElement;
+      const host = document.getElementById('meet-ua-helper-host');
+      if (host) host.classList.toggle('mm-eco-mode', on);
+      document.documentElement.classList.toggle('mm-eco-mode', on);
+      if (STATE.panel) {
+        STATE.panel.style.backdropFilter = on ? 'none' : '';
+        STATE.panel.style.webkitBackdropFilter = on ? 'none' : '';
+      }
+      const anim = document.getElementById('meetmate-corner-anim');
+      if (anim) anim.style.display = on ? 'none' : '';
+      const pet = document.getElementById('meetmate-chip-pet');
+      if (pet) pet.style.animation = on ? 'none' : '';
+      const btn = STATE.ecoBtn;
+      if (btn) {
+        btn.textContent = on ? '⚡ Еко: ВКЛ' : '⚡ Еко';
+        btn.style.background = on ? 'rgba(16,185,129,0.28)' : '';
+        btn.style.borderColor = on ? '#10b981' : '';
+        btn.style.color = on ? '#6ee7b7' : '';
+      }
+      if (on) {
+        if (!_mmEcoWorker && typeof Worker === 'function' && typeof Blob === 'function') {
+          const blob = new Blob(['setInterval(() => postMessage(Date.now()), 15000);'], { type: 'text/javascript' });
+          _mmEcoWorker = new Worker(URL.createObjectURL(blob));
+          _mmEcoWorker.onmessage = () => {
+            try { if (typeof discoverMeetElements === 'function' && document.hidden) discoverMeetElements(); } catch (_) {}
+          };
+        }
+        if (navigator.wakeLock && !_mmEcoWakeLock) {
+          navigator.wakeLock.request('screen').then(wl => { _mmEcoWakeLock = wl; }).catch(() => {});
+        }
+        if (!_mmEcoAudioCtx && (window.AudioContext || window.webkitAudioContext)) {
+          try {
+            const AC = window.AudioContext || window.webkitAudioContext;
+            _mmEcoAudioCtx = new AC();
+            const osc = _mmEcoAudioCtx.createOscillator();
+            const gain = _mmEcoAudioCtx.createGain();
+            gain.gain.value = 0.0001;
+            osc.connect(gain);
+            gain.connect(_mmEcoAudioCtx.destination);
+            osc.start();
+          } catch (_) {}
+        }
+      } else {
+        if (_mmEcoWorker) { try { _mmEcoWorker.terminate(); } catch (_) {} _mmEcoWorker = null; }
+        if (_mmEcoWakeLock) { try { _mmEcoWakeLock.release(); } catch (_) {} _mmEcoWakeLock = null; }
+        if (_mmEcoAudioCtx) { try { _mmEcoAudioCtx.close(); } catch (_) {} _mmEcoAudioCtx = null; }
+      }
+    } catch (_) {}
+  }
+
+  function isWithinSchoolWindow(now = new Date()) {
+    if (!CONFIG.SCHEDULE_ENABLED || !Array.isArray(CONFIG.LESSON_SCHEDULE) || !CONFIG.LESSON_SCHEDULE.length) return true;
+    const day = now.getDay() === 0 ? 7 : now.getDay();
+    const weekType = (typeof getCurrentWeekType === 'function') ? getCurrentWeekType(now) : 'A';
+    const curMin = now.getHours() * 60 + now.getMinutes();
+    return CONFIG.LESSON_SCHEDULE.some(item => {
+      if (!item || typeof lessonMatchesDayAndWeek !== 'function') return false;
+      if (!lessonMatchesDayAndWeek(item, day, weekType)) return false;
+      const start = timeToMinutes(item.start);
+      const end = timeToMinutes(item.end);
+      if (!Number.isFinite(start)) return false;
+      const endOk = Number.isFinite(end) ? end : start + 45;
+      return curMin >= start - 3 && curMin <= endOk + 5;
+    });
+  }
+
+  function updateQuietModeState() {
+    if (!CONFIG.QUIET_OUTSIDE_LESSONS) return;
+    if (!CONFIG.SCHEDULE_ENABLED || !Array.isArray(CONFIG.LESSON_SCHEDULE) || !CONFIG.LESSON_SCHEDULE.length) return;
+    const quiet = !isInActiveCall() && !isWithinSchoolWindow();
+    const pet = document.getElementById('meetmate-chip-pet');
+    if (pet) pet.style.visibility = quiet ? 'hidden' : '';
+    if (STATE.panel && !STATE._userExpandedInQuiet) {
+      STATE.panel.style.opacity = quiet ? '0.45' : '';
+    }
+  }
+
+  async function syncSkippedLessonsFromCloud() {
+    if (typeof isCloudMode !== 'function' || !isCloudMode()) return;
+    const now = NOW();
+    if (STATE._lastSkipSyncAt && now - STATE._lastSkipSyncAt < 60 * 1000) return;
+    STATE._lastSkipSyncAt = now;
+    try {
+      const res = await cloudPost('/api/getSkippedLessons', {}, 7000);
+      if (res && res.ok && Array.isArray(res.skipped)) {
+        for (const k of res.skipped) {
+          if (typeof k === 'string' && k) markScheduleLessonHandled(k);
+        }
+      }
+    } catch (_) {}
   }
 
     const APP_VERSION = (() => {
@@ -172,6 +272,8 @@
     TG_POLL_INTERVAL_MS: 1800,
     AUTO_LEAVE_AT_END: true,
     PC_MODE: false,
+    ECO_MODE: false,
+    QUIET_OUTSIDE_LESSONS: true,
     LEAVE_AFTER_END_MINUTES: 2,
 
     SCHEDULE_ENABLED: true,
@@ -210,6 +312,8 @@
       if (Array.isArray(saved.NAME_TRIGGERS) && saved.NAME_TRIGGERS.length) CONFIG.NAME_TRIGGERS = saved.NAME_TRIGGERS;
       if (typeof saved.AUTO_LEAVE_AT_END === 'boolean') CONFIG.AUTO_LEAVE_AT_END = saved.AUTO_LEAVE_AT_END;
       if (typeof saved.PC_MODE === 'boolean') CONFIG.PC_MODE = saved.PC_MODE;
+      if (typeof saved.ECO_MODE === 'boolean') CONFIG.ECO_MODE = saved.ECO_MODE;
+      if (typeof saved.QUIET_OUTSIDE_LESSONS === 'boolean') CONFIG.QUIET_OUTSIDE_LESSONS = saved.QUIET_OUTSIDE_LESSONS;
       if (Number.isFinite(Number(saved.SILENCE_ALERT_MIN)) && Number(saved.SILENCE_ALERT_MIN) >= 0) CONFIG.SILENCE_ALERT_MIN = Number(saved.SILENCE_ALERT_MIN);
       if (Number.isFinite(Number(saved.LOBBY_TIMEOUT_MIN)) && Number(saved.LOBBY_TIMEOUT_MIN) >= 1) CONFIG.LOBBY_TIMEOUT_MIN = Number(saved.LOBBY_TIMEOUT_MIN);
       if (Array.isArray(saved.LESSON_SCHEDULE) && saved.LESSON_SCHEDULE.length) CONFIG.LESSON_SCHEDULE = saved.LESSON_SCHEDULE;
@@ -1110,7 +1214,21 @@
     });
     STATE.whisperBtn = whisperBtn;
 
-    buttons.append(tgBtn, aiBtn, summaryBtn, quickToggleBtn, simTestBtn, whisperBtn, clearBtn);
+    const ecoBtn = document.createElement('button');
+    ecoBtn.className = 'btn';
+    ecoBtn.id = 'mm-eco-btn';
+    ecoBtn.textContent = CONFIG.ECO_MODE ? '⚡ Еко: ВКЛ' : '⚡ Еко';
+    ecoBtn.title = 'Еко-режим / Анти-сон (глушить анімації й blur, тримає вкладку живою)';
+    ecoBtn.addEventListener('click', () => {
+      const next = !CONFIG.ECO_MODE;
+      saveSettingsObject({ ECO_MODE: next });
+      applyEcoMode(next);
+      setStatus(next ? '⚡ Еко-режим увімкнено (анти-сон)' : '⚡ Еко-режим вимкнено', next ? 'active' : 'waiting');
+    });
+    STATE.ecoBtn = ecoBtn;
+
+    buttons.append(tgBtn, aiBtn, summaryBtn, quickToggleBtn, ecoBtn, simTestBtn, whisperBtn, clearBtn);
+    setTimeout(() => applyEcoMode(CONFIG.ECO_MODE), 100);
 
     const small = document.createElement('div');
     small.className = 'small';
@@ -4999,12 +5117,54 @@
     } catch (_) {}
   }
 
+  const HW_EXTRACT_RE = /(?:домашн[єеи]|д\/з|\bдз\b|завдання|задание|наступний урок|на следующий урок|вивчити|выучить|параграф|вправ[аиу]|упражнени|контрольн|самостійн|самостоятельн|тест|дедлайн|здати|сдать)/i;
+
   function formatDailyHomeworkMessage() {
-    const list = loadDailyHomework();
-    if (!list.length) return '🏠 За сьогодні домашніх завдань поки не зафіксовано.';
+    const items = [];
+    const seen = new Set();
+    const pushItem = (label) => {
+      const clean = normalizeText(String(label || '')).slice(0, 180);
+      if (!clean || clean.length < 5) return;
+      const key = clean.toLocaleLowerCase('uk-UA').slice(0, 60);
+      if (seen.has(key)) return;
+      seen.add(key);
+      items.push(clean);
+    };
+
+    // 1. Existing explicitly saved daily homework
+    const saved = loadDailyHomework();
+    for (const item of saved) {
+      pushItem(`${item.subject || 'Урок'}${item.time ? ` (${item.time})` : ''}: ${item.hw}`);
+    }
+
+    // 2. Scan today's weekly notes for homework/tests/deadlines
+    try {
+      const wn = loadWeeklyNotes();
+      const todayKey = getTodayKey();
+      const subjects = (wn && wn.subjects && typeof wn.subjects === 'object') ? wn.subjects : {};
+      for (const [subj, entries] of Object.entries(subjects)) {
+        if (!Array.isArray(entries)) continue;
+        for (const e of entries) {
+          if (!e || (e.date && e.date !== todayKey)) continue;
+          const lines = String(e.summary || e.text || '').split(/\n+/);
+          for (const line of lines) {
+            if (HW_EXTRACT_RE.test(line)) pushItem(`${subj}: ${line.replace(/^[-•*☐✅\s]+/, '')}`);
+          }
+        }
+      }
+    } catch (_) {}
+
+    // 3. Scan current live call transcript
+    const tr = Array.isArray(STATE.lessonTranscript) ? STATE.lessonTranscript : [];
+    for (const entry of tr) {
+      const txt = typeof entry === 'string' ? entry : (entry && entry.text) || '';
+      if (HW_EXTRACT_RE.test(txt)) pushItem(`Поточний урок: ${txt}`);
+    }
+
+    if (!items.length) return '🏠 За сьогодні домашніх завдань і дедлайнів поки не зафіксовано.';
     return [
-      '🏠 Домашнє завдання за сьогодні:',
-      ...list.map(item => `• ${item.subject} (${item.time}): ${item.hw}`)
+      `🏠 Чекліст Д/з та дедлайнів за сьогодні (${items.length}):`,
+      ...items.slice(0, 20).map(it => `☐ ${it}`)
     ].join('\n');
   }
 
@@ -7897,6 +8057,18 @@
         } else {
           STATE.lowParticipantsSince = 0;
         }
+
+        // Always exit empty room if everyone else left (peak >= 2, now <= 1 for 50s)
+        if (STATE.peakParticipants >= 2 && count <= 1) {
+          if (!STATE._aloneSince) STATE._aloneSince = NOW();
+          else if (NOW() - STATE._aloneSince >= 50 * 1000) {
+            STATE._aloneSince = 0;
+            leaveCallAndReset('🚪 Усі вийшли (залишився лише ти) — закрив урок і позначив його пройденим.');
+            return;
+          }
+        } else {
+          STATE._aloneSince = 0;
+        }
       }
     }
 
@@ -8694,6 +8866,8 @@
   function discoverMeetElements() {
     if (!STATE.panel) buildPanel();
     void syncScheduleToCloud(false);
+    void syncSkippedLessonsFromCloud();
+    updateQuietModeState();
     maybeOpenScheduledLesson();
 
     const recDialogs = [...document.querySelectorAll('[role="dialog"], [role="alertdialog"]')];
