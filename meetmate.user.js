@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      5.2.0
+// @version      5.3.1
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -514,6 +514,63 @@
     return bestScore >= 4 ? bestUrl : '';
   }
 
+    const WEEK_STATS_KEY = 'meetmate_week_stats_v1';
+
+  function getWeekStatsData() {
+    const wk = (typeof getIsoWeekKey === 'function') ? getIsoWeekKey() : new Date().toISOString().slice(0, 10);
+    try {
+      const raw = (typeof GM_getValue === 'function') ? GM_getValue(WEEK_STATS_KEY, '') : localStorage.getItem(WEEK_STATS_KEY);
+      const parsed = raw ? JSON.parse(raw) : null;
+      if (parsed && parsed.week === wk) return parsed;
+    } catch (_) {}
+    return { week: wk, lessons: 0, calls: 0, summaries: 0, games: 0 };
+  }
+
+  function bumpWeeklyStat(field, inc = 1) {
+    try {
+      const d = getWeekStatsData();
+      d[field] = (Number(d[field]) || 0) + inc;
+      const s = JSON.stringify(d);
+      if (typeof GM_setValue === 'function') GM_setValue(WEEK_STATS_KEY, s);
+      try { localStorage.setItem(WEEK_STATS_KEY, s); } catch (_) {}
+    } catch (_) {}
+  }
+
+  function formatWeeklyShareCard() {
+    const d = getWeekStatsData();
+    if (CONFIG.APP_LANG === 'ru') {
+      return [
+        '🏆 Моя неделя в MeetMate',
+        `• Уроков посещено: ${d.lessons || 0}`,
+        `• Вызовов по имени поймано: ${d.calls || 0}`,
+        `• Конспектов сохранено: ${d.summaries || 0}`,
+        `• Партий в мини-игры: ${d.games || 0}`,
+        '',
+        't.me/bickdiMID_bot'
+      ].join('\n');
+    }
+    return [
+      '🏆 Мій тиждень у MeetMate',
+      `• Уроків відвідано: ${d.lessons || 0}`,
+      `• Викликів по імені зловлено: ${d.calls || 0}`,
+      `• Конспектів збережено: ${d.summaries || 0}`,
+      `• Партій у міні-ігри: ${d.games || 0}`,
+      '',
+      't.me/bickdiMID_bot'
+    ].join('\n');
+  }
+
+  function getActiveCheatStorageKey() {
+    try {
+      const cur = (typeof getUpcomingLesson === 'function') ? getUpcomingLesson() : null;
+      if (cur && cur.subject) {
+        const slug = String(cur.subject).toLocaleLowerCase('uk-UA').replace(/[^a-zа-яіїєґ0-9]+/g, '_').slice(0, 32);
+        if (slug) return { key: `meetmate_cheat_notes:${slug}`, label: cur.subject };
+      }
+    } catch (_) {}
+    return { key: 'meetmate_cheat_notes', label: 'Загальна' };
+  }
+
     const APP_VERSION = (() => {
     try {
       if (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version) {
@@ -551,8 +608,14 @@
       'контрольн*', 'к/р', 'лабораторн*', 'лабораторк*',
       'підсумков*', 'залік*', 'диктант*', 'діагностичн*', 'перевірочн*',
       'перекличк*', 'хто присутн*', 'на оцінку',
-      'всеосвіт*', 'класрум*', 'classroom',
-      'відкрийте тест', 'починаємо тест', 'пишемо контрольну', 'пишемо самостійну'
+      'всеосвіт*', 'класрум*', 'classroom', 'moodle', 'мудл*', 'elearn',
+      'відкрийте тест', 'починаємо тест', 'пишемо контрольну', 'пишемо самостійну',
+      // University / ВНЗ triggers (strict phrases to avoid lecture spam)
+      'модульна робота', 'модульний контроль', 'модульна контрольн*', 'пишемо модуль',
+      'колоквіум*', 'коллоквиум*', 'курсов*', 'диплом*',
+      'екзамен*', 'экзамен*', 'іспит*', 'зачет*', 'сесі*', 'сесси*',
+      'дедлайн*', 'deadline',
+      'захист курсов*', 'захист диплом*', 'захист лабораторн*', 'захист проєкт*'
     ],
 
     PREPARE_TRIGGERS: [
@@ -3674,7 +3737,44 @@
     linksFileInput.type = 'file';
     linksFileInput.accept = '.txt,text/plain';
     linksFileInput.style.display = 'none';
-    linksBtns.append(pasteLinksBtn, autoLinkBtn, importLinksBtn, exportLinksBtn, linksFileInput);
+    const pullTgLinksBtn = document.createElement('button');
+    pullTgLinksBtn.textContent = '☁ Підтягнути з TG';
+    pullTgLinksBtn.title = 'Завантажити всі посилання на уроки, які ти скинув у Telegram-бота';
+    pullTgLinksBtn.addEventListener('click', async () => {
+      if (typeof isCloudMode !== 'function' || !isCloudMode()) {
+        schedStatus.textContent = 'Спочатку підключи код прив’язки у Налаштування → Система';
+        return;
+      }
+      schedStatus.textContent = 'Завантажую посилання з Telegram…';
+      try {
+        const res = await cloudPost('/api/getLinks', {}, 8000);
+        const list = (res && res.ok && Array.isArray(res.links)) ? res.links : [];
+        if (!list.length) {
+          schedStatus.textContent = 'У боті поки немає посилань. Просто скинь їх у чат бота!';
+          return;
+        }
+        linksArea.value = list.map(it => `${it.subject || 'Урок'}\n${it.url}`).join('\n');
+        // Auto-match immediately into schedArea if lessons are already there
+        const map = parseSubjectLinksText(linksArea.value);
+        let matched = 0;
+        if ((schedArea.value || '').trim()) {
+          schedArea.value = schedArea.value.split(/\r?\n/).map(line => {
+            const tr = line.trim();
+            if (!tr || /https?:\/\//i.test(tr)) return line;
+            const parts = tr.split('|').map(s => s.trim());
+            if (parts.length < 2) return line;
+            const u = findSubjectLink(map, parts[1]);
+            if (u) { matched++; return `${parts[0]} | ${parts[1]} | ${u}`; }
+            return line;
+          }).join('\n');
+        }
+        schedStatus.textContent = `☁ Підтягнуто посилань: ${list.length}` + (matched ? ` · авто-підставлено в уроки: ${matched}` : '') + '.';
+      } catch (_) {
+        schedStatus.textContent = 'Не вдалося завантажити посилання з Telegram';
+      }
+    });
+
+    linksBtns.append(pullTgLinksBtn, pasteLinksBtn, autoLinkBtn, importLinksBtn, exportLinksBtn, linksFileInput);
 
     const schedLabel = document.createElement('div');
     schedLabel.className = 'settings-field';
@@ -4321,7 +4421,8 @@
           'Розпізнай шкільний розклад з цього фото.',
           'Поверни ТІЛЬКИ рядки у форматі (по одному уроку на рядок, без заголовків, без ``` і без пояснень):',
           'ДЕНЬ ПОЧАТОК-КІНЕЦЬ | ПРЕДМЕТ | ПОСИЛАННЯ',
-          'Де ДЕНЬ: 1=Пн, 2=Вт, 3=Ср, 4=Чт, 5=Пт. Якщо на фото є тижні A/B (або А/Б, чисельник/знаменник, парний/непарний, верхній/нижній) — ОБОВ’ЯЗКОВО пиши 1A/1B, 2A/2B, 3A/3B...!',
+          'Де ДЕНЬ: 1=Пн, 2=Вт, 3=Ср, 4=Чт, 5=Пт. Таблиця може бути під кутом або з об’єднаними клітинками — читай уважно кожний рядок і стовпець!',
+          'Якщо в одній клітинці написано два уроки через A:/B: (або А:/В:, А:/Б:, чисельник/знаменник, верхній/нижній) — ОБОВ’ЯЗКОВО розбий на ДВА окремих рядки: напр. 3A 14:25-15:10 | Технології та 3B 14:25-15:10 | Др. і театр!',
           'Час пиши через двокрапку (напр. 08.30 -> 08:30) ЛИШЕ якщо він чітко видно на фото. НІКОЛИ не вигадуй час, тривалість або день. Якщо час не видно — пропусти цей урок і вкажи його в окремому списку NEEDS_MANUAL_CHECK після рядків.',
           'Підбери ПОСИЛАННЯ зі списку нижче за назвою предмета:',
           linksText || '(список посилань порожній)',
@@ -4977,7 +5078,29 @@
     }
 
     // 5. Статус (показує учасників, останні 5 рядків, скрін екрана та що зараз на уроці)
-    if (/^(?:away|afk|відійшов|отошел|отошёл)$/i.test(cleanCmd)) {
+    if (/^(?:mystats|weekstats|мій тиждень|мой тиждень|моя статистика|статистика тижня|моя неделя|итоги недели)$/i.test(cleanCmd)) {
+      await sendTelegram(formatWeeklyShareCard());
+      return;
+    }
+
+    const awayTimedMatch = cleanCmd.match(/^(?:away|afk|відійшов|отошел|отошёл)(?:\s+(\d{1,3}))?$/i);
+    if (awayTimedMatch) {
+      const mins = awayTimedMatch[1] ? Math.min(180, Math.max(1, parseInt(awayTimedMatch[1], 10))) : 0;
+      if (STATE._awayTimerId) { clearTimeout(STATE._awayTimerId); STATE._awayTimerId = null; }
+      if (mins > 0) {
+        STATE._awayTimerId = setTimeout(() => {
+          STATE._awayTimerId = null;
+          if (STATE.awayMode) {
+            void sendTelegram(`⏰ ${mins} хв минуло — повертаєшся на урок? (Напиши /back, щоб зняти режим «відійшов».)`);
+          }
+        }, mins * 60 * 1000);
+      }
+      STATE.awayMode = true;
+      await sendTelegram(mins > 0 ? `🚶 Режим «відійшов» увімкнено на ${mins} хв — нагадаю, коли час вийде!` : '🚶 Режим «відійшов» увімкнено. Напиши /back, коли повернешся.');
+      return;
+    }
+
+    if (false) {
       STATE.awayMode = true;
       try { ensureMicAndCameraOff(true); } catch (_) {}
       setStatus('🚨 Режим «Відійшов» — камера/мікро ВИМК, сповіщення в TG активне', 'alert');
@@ -4985,6 +5108,7 @@
     }
     if (/^(?:back|повернувся|вернулся|на\s+місці|на\s+месте)$/i.test(cleanCmd)) {
       STATE.awayMode = false;
+      if (STATE._awayTimerId) { clearTimeout(STATE._awayTimerId); STATE._awayTimerId = null; }
       setStatus('🟢 Повернувся — звичайний режим', 'active');
       return;
     }
@@ -8354,6 +8478,7 @@
       STATE.triggerSendTimestamps.push(timestamp);
       STATE.lastNameTriggerAt = timestamp;
       STATE.lastTriggeredNameLine = line;
+      bumpWeeklyStat('calls');
       pushDiagLog(isFollowup ? 'Питання після імені (автопідхоплення)' : `Тригер імені: ${matches.names.join(', ')}`);
     } else if (isUrgentExam) {
       try { setChipPetMood('alert', 10000, 'keyword'); } catch (_) {}
@@ -10763,12 +10888,16 @@
     area.placeholder = 'Формули, дати, відповіді...\nЗберігається автоматично для Meet і Zoom.';
     area.style.cssText = 'flex:1;width:100%;font-size:12px;line-height:1.45;padding:7px;border-radius:7px;border:1px solid rgba(255,255,255,0.18);background:rgba(2,6,23,0.72);color:#e2e8f0;resize:none;box-sizing:border-box;';
     try {
-      area.value = (typeof GM_getValue === 'function') ? String(GM_getValue('meetmate_cheat_notes', '') || '') : (localStorage.getItem('meetmate_cheat_notes') || '');
+      const _cheatInfo = getActiveCheatStorageKey();
+      const _readCheat = k => (typeof GM_getValue === 'function') ? String(GM_getValue(k, '') || '') : (localStorage.getItem(k) || '');
+      area.value = _readCheat(_cheatInfo.key) || (_cheatInfo.key !== 'meetmate_cheat_notes' ? _readCheat('meetmate_cheat_notes') : '');
+      area.placeholder = `📝 Шпора (${_cheatInfo.label}) — автоматично перемикається під поточний урок!`;
     } catch (_) {}
     area.addEventListener('input', () => {
       try {
-        if (typeof GM_setValue === 'function') GM_setValue('meetmate_cheat_notes', area.value);
-        else localStorage.setItem('meetmate_cheat_notes', area.value);
+        const _ck = getActiveCheatStorageKey().key;
+        if (typeof GM_setValue === 'function') GM_setValue(_ck, area.value);
+        else localStorage.setItem(_ck, area.value);
       } catch (_) {}
     });
 
