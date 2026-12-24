@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      5.0.1
+// @version      5.1.0
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -357,6 +357,65 @@
     document.body.appendChild(el);
   }
 
+    function mmLang(uk, ru) {
+    return CONFIG.APP_LANG === 'ru' ? ru : uk;
+  }
+
+  function isAndroidDeviceProfile() {
+    if (CONFIG.DEVICE_TYPE === 'android') return true;
+    if (CONFIG.DEVICE_TYPE === 'pc') return false;
+    return /android/i.test(navigator.userAgent || '');
+  }
+
+  function applyDeviceAndLangProfile() {
+    const isAndroid = isAndroidDeviceProfile();
+    // Hide PC-only features on Android (voice capture & custom cursor), keep wide UI & touch trail!
+    if (STATE.whisperBtn) STATE.whisperBtn.style.display = (!isAndroid && CONFIG.PC_MODE) ? '' : 'none';
+    if (STATE.pcModeRowEl) STATE.pcModeRowEl.style.display = isAndroid ? 'none' : '';
+    try {
+      const root = STATE.shadowRoot || document;
+      root.querySelectorAll('.mm-pc-cursor-only').forEach(el => {
+        el.style.display = isAndroid ? 'none' : '';
+      });
+    } catch (_) {}
+
+    // Apply UK / RU labels to main island buttons and Settings Hub tabs
+    const map = STATE.islandBtnMap;
+    if (map) {
+      if (map.mic) map.mic.textContent = mmLang('Мікро', 'Микро');
+      if (map.cam) map.cam.textContent = mmLang('Камера', 'Камера');
+      if (map.leave) map.leave.textContent = mmLang('Вийти', 'Выйти');
+      if (map.chat) map.chat.textContent = mmLang('Чат', 'Чат');
+      if (map.quick) map.quick.textContent = mmLang('Пульт', 'Пульт');
+      if (map.summary) map.summary.textContent = mmLang('Конспект', 'Конспект');
+      if (map.tg) map.tg.textContent = mmLang('Тест TG', 'Тест TG');
+      if (map.ai) map.ai.textContent = mmLang('Тест Gemini', 'Тест Gemini');
+      if (map.eco) map.eco.textContent = CONFIG.ECO_MODE ? mmLang('⚡ Еко: ВКЛ', '⚡ Эко: ВКЛ') : mmLang('⚡ Еко', '⚡ Эко');
+      if (map.sim) map.sim.textContent = mmLang('🧪 Тест', '🧪 Тест');
+      if (map.clear) map.clear.textContent = mmLang('Очистити', 'Очистить');
+    }
+    if (STATE.islandMoreBtn) STATE.islandMoreBtn.textContent = STATE.islandMoreOpen ? mmLang('Ще ▴', 'Ещё ▴') : mmLang('Ще ▾', 'Ещё ▾');
+    if (STATE.settingsSearchInput) {
+      STATE.settingsSearchInput.placeholder = mmLang('🔍 Пошук налаштувань (шрифт, гіф, мік, клавіші…)', '🔍 Поиск настроек (шрифт, гиф, мик, клавиши…)');
+    }
+    if (STATE.settingsTabBtns) {
+      const lbls = {
+        general: mmLang('⚡ Основне', '⚡ Основное'),
+        look: mmLang('🎨 Вигляд', '🎨 Внешний вид'),
+        chip: mmLang('🤖 Чіп і Ігри', '🤖 Чип и Игры'),
+        keys: mmLang('⌨ Клавіші', '⌨ Клавиши'),
+        sched: mmLang('📅 Розклад', '📅 Расписание'),
+        sys: mmLang('🔧 Система', '🔧 Система')
+      };
+      for (const [k, btn] of Object.entries(STATE.settingsTabBtns)) {
+        if (btn && lbls[k]) btn.textContent = lbls[k];
+      }
+    }
+    if (STATE.navTopBtn) STATE.navTopBtn.textContent = mmLang('⬒ Зверху', '⬒ Сверху');
+    if (STATE.navSideBtn) STATE.navSideBtn.textContent = mmLang('◧ Зліва', '◧ Слева');
+    if (STATE.settingsTitleEl) STATE.settingsTitleEl.textContent = `${mmLang('Налаштування', 'Настройки')} ${CONFIG.APP_NAME || 'MeetMate'} · v${APP_VERSION}`;
+  }
+
     const APP_VERSION = (() => {
     try {
       if (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version) {
@@ -464,6 +523,8 @@
     PC_MODE: false,
     ECO_MODE: false,
     QUIET_OUTSIDE_LESSONS: true,
+    APP_LANG: 'uk',
+    DEVICE_TYPE: 'auto',
     LEAVE_AFTER_END_MINUTES: 2,
 
     SCHEDULE_ENABLED: true,
@@ -504,6 +565,8 @@
       if (typeof saved.PC_MODE === 'boolean') CONFIG.PC_MODE = saved.PC_MODE;
       if (typeof saved.ECO_MODE === 'boolean') CONFIG.ECO_MODE = saved.ECO_MODE;
       if (typeof saved.QUIET_OUTSIDE_LESSONS === 'boolean') CONFIG.QUIET_OUTSIDE_LESSONS = saved.QUIET_OUTSIDE_LESSONS;
+      if (saved.APP_LANG === 'uk' || saved.APP_LANG === 'ru') CONFIG.APP_LANG = saved.APP_LANG;
+      if (saved.DEVICE_TYPE === 'android' || saved.DEVICE_TYPE === 'pc' || saved.DEVICE_TYPE === 'auto') CONFIG.DEVICE_TYPE = saved.DEVICE_TYPE;
       if (Number.isFinite(Number(saved.SILENCE_ALERT_MIN)) && Number(saved.SILENCE_ALERT_MIN) >= 0) CONFIG.SILENCE_ALERT_MIN = Number(saved.SILENCE_ALERT_MIN);
       if (Number.isFinite(Number(saved.LOBBY_TIMEOUT_MIN)) && Number(saved.LOBBY_TIMEOUT_MIN) >= 1) CONFIG.LOBBY_TIMEOUT_MIN = Number(saved.LOBBY_TIMEOUT_MIN);
       if (Array.isArray(saved.LESSON_SCHEDULE) && saved.LESSON_SCHEDULE.length) CONFIG.LESSON_SCHEDULE = saved.LESSON_SCHEDULE;
@@ -1683,7 +1746,7 @@
     const hkDetails = document.createElement('details');
     hkDetails.style.cssText = 'border:1px solid rgba(255,255,255,0.14);border-radius:10px;padding:8px 10px;background:rgba(255,255,255,0.03);';
     const hkSummary = document.createElement('summary');
-    hkSummary.textContent = '⌨️ Гарячі клавіші (для ПК)';
+    hkSummary.textContent = '⌨️ Гарячі клавіші';
     hkSummary.style.cssText = 'cursor:pointer;font-size:12.5px;font-weight:700;color:#cbd5e1;user-select:none;';
     const hkBody = document.createElement('div');
     hkBody.style.cssText = 'display:flex;flex-direction:column;gap:6px;margin-top:8px;';
@@ -2397,7 +2460,7 @@
     const cardStyle = makeProCard(secStyle, pBlur.el, pRad.el, pBorder.el, pGlow.el, fontRow, fontFileRow, accPicker.el);
     const cardSnd = makeProCard(sndSep, sndRow, pSndVol.el);
     const cardTrail = makeProCard(
-      (() => { const d = document.createElement('details'); d.style.cssText = 'border:1px solid rgba(255,255,255,0.1);border-radius:8px;padding:6px 8px;background:rgba(2,6,23,0.35);'; const s = document.createElement('summary'); s.textContent = '✨ Слід за курсором (для ПК)'; s.style.cssText = 'cursor:pointer;font-size:11.5px;font-weight:700;color:#7dd3fc;user-select:none;'; const b = document.createElement('div'); b.style.cssText = 'display:flex;flex-direction:column;gap:7px;margin-top:8px;'; b.append(trEnableRow, trFxRow, pTrInt.el, pTrDur.el, pTrSize.el, trPicker.el); d.append(s, b); return d; })()
+      (() => { const d = document.createElement('details'); d.style.cssText = 'border:1px solid rgba(255,255,255,0.1);border-radius:8px;padding:6px 8px;background:rgba(2,6,23,0.35);'; const s = document.createElement('summary'); s.textContent = '✨ Слід за курсором / дотиком'; s.style.cssText = 'cursor:pointer;font-size:11.5px;font-weight:700;color:#7dd3fc;user-select:none;'; const b = document.createElement('div'); b.style.cssText = 'display:flex;flex-direction:column;gap:7px;margin-top:8px;'; b.append(trEnableRow, trFxRow, pTrInt.el, pTrDur.el, pTrSize.el, trPicker.el); d.append(s, b); return d; })()
     );
     const cardLayout = makeProCard(secLayout, pWideW.el, pGap.el, pPad.el, colRow, syncMzBtn);
     const fullBakRow = document.createElement('div');
@@ -3091,7 +3154,7 @@
         curPcDetails.className = 'mm-pc-cursor-only';
         curPcDetails.style.cssText = 'margin-top:6px;border:1px solid rgba(255,255,255,0.12);border-radius:8px;padding:6px 8px;background:rgba(15,23,42,0.4);';
         const curPcSummary = document.createElement('summary');
-        curPcSummary.textContent = '🖱 Кастомний курсор (для ПК)';
+        curPcSummary.textContent = '🖱 Кастомний курсор';
         curPcSummary.style.cssText = 'cursor:pointer;font-size:11.5px;font-weight:700;color:#93c5fd;user-select:none;';
         const curPcBody = document.createElement('div');
         curPcBody.style.cssText = 'display:flex;flex-direction:column;gap:7px;margin-top:8px;';
@@ -3430,6 +3493,12 @@
       settingsCard.style.setProperty('max-width', '760px', 'important');
       settingsCard.style.setProperty('width', 'min(94vw, 760px)', 'important');
       settingsCard.style.setProperty('max-height', '88vh', 'important');
+      STATE.pcModeRowEl = pcModeRow;
+      STATE.settingsSearchInput = searchInput;
+      STATE.settingsTabBtns = tabBtns;
+      STATE.navTopBtn = btnTop;
+      STATE.navSideBtn = btnSide;
+      setTimeout(() => applyDeviceAndLangProfile(), 60);
     })();
 
     settingsModal.appendChild(settingsCard);
@@ -3897,8 +3966,11 @@
         setStatus('Вкажи https:// адресу Cloud Worker', 'error');
         return;
       }
-      if (code6.length !== 6) {
-        setStatus('Введи 6-значний код від бота (/start)', 'waiting');
+      const rawInputCode = String(fPairCode.input.value || '').trim().toUpperCase();
+      const smartMatch = rawInputCode.match(/^([UR])([AW])-?(\d{6})$/);
+      const sendCode = smartMatch ? `${smartMatch[1]}${smartMatch[2]}-${smartMatch[3]}` : code6;
+      if (!smartMatch && code6.length !== 6) {
+        setStatus(CONFIG.APP_LANG === 'ru' ? 'Введи код от бота (напр. UA-123456 или 6 цифр)' : 'Введи код від бота (напр. UA-123456 або 6 цифр)', 'waiting');
         return;
       }
       pairBtn.disabled = true;
@@ -3908,13 +3980,21 @@
           method: 'POST',
           url: `${base}/api/pair`,
           headers: { 'Content-Type': 'application/json' },
-          data: JSON.stringify({ code: code6 })
+          data: JSON.stringify({ code: sendCode })
         });
         const data = JSON.parse(res.responseText || '{}');
         if (res.status >= 200 && res.status < 300 && data.ok && data.token) {
           CONFIG.CLOUD_URL = base;
           CONFIG.CLOUD_TOKEN = data.token;
-          saveSettingsObject({ CLOUD_URL: base, CLOUD_TOKEN: data.token });
+          const savePatch = { CLOUD_URL: base, CLOUD_TOKEN: data.token };
+          if (smartMatch) {
+            CONFIG.APP_LANG = smartMatch[1] === 'R' ? 'ru' : 'uk';
+            CONFIG.DEVICE_TYPE = smartMatch[2] === 'A' ? 'android' : 'pc';
+            savePatch.APP_LANG = CONFIG.APP_LANG;
+            savePatch.DEVICE_TYPE = CONFIG.DEVICE_TYPE;
+          }
+          saveSettingsObject(savePatch);
+          if (typeof applyDeviceAndLangProfile === 'function') applyDeviceAndLangProfile();
           fPairCode.input.value = '';
           pairBtn.textContent = '🔗 Cloud підключено ✅ (оновити)';
           setStatus('Cloud підключено — ключі не потрібні ✅', 'active');
