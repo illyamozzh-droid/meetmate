@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      5.1.0
+// @version      5.2.0
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -414,6 +414,104 @@
     if (STATE.navTopBtn) STATE.navTopBtn.textContent = mmLang('⬒ Зверху', '⬒ Сверху');
     if (STATE.navSideBtn) STATE.navSideBtn.textContent = mmLang('◧ Зліва', '◧ Слева');
     if (STATE.settingsTitleEl) STATE.settingsTitleEl.textContent = `${mmLang('Налаштування', 'Настройки')} ${CONFIG.APP_NAME || 'MeetMate'} · v${APP_VERSION}`;
+  }
+
+    async function compressImageFileForAi(file, maxWidth = 1400, quality = 0.78) {
+    const dataUrl = await readFileAsDataUrl(file);
+    try {
+      const img = await new Promise((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = reject;
+        el.src = dataUrl;
+      });
+      const w = img.naturalWidth || img.width || 0;
+      const h = img.naturalHeight || img.height || 0;
+      if (w > 0 && h > 0 && (w > maxWidth || dataUrl.length > 900000)) {
+        const scale = w > maxWidth ? maxWidth / w : 1;
+        const c = document.createElement('canvas');
+        c.width = Math.max(1, Math.round(w * scale));
+        c.height = Math.max(1, Math.round(h * scale));
+        const ctx = c.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(img, 0, 0, c.width, c.height);
+          const out = c.toDataURL('image/jpeg', quality);
+          const [, b64] = out.split(',');
+          if (b64) return { base64: b64, mimeType: 'image/jpeg' };
+        }
+      }
+    } catch (_) {}
+    const [meta, base64] = String(dataUrl || '').split(',');
+    const mimeMatch = /data:([^;]+);base64/.exec(meta || '');
+    return { base64: base64 || '', mimeType: mimeMatch ? mimeMatch[1] : 'image/jpeg' };
+  }
+
+  function normalizePhotoScheduleLines(rawReply) {
+    const clean = String(rawReply || '').replace(/```[a-z]*|```/gi, '').trim();
+    const dayMap = [
+      [/^(?:понед[іе]лок|понедельник|пн\.?)/i, '1'],
+      [/^(?:вівторок|вторник|вт\.?)/i, '2'],
+      [/^(?:середа|среда|ср\.?)/i, '3'],
+      [/^(?:четверг?|чт\.?)/i, '4'],
+      [/^(?:п['’]?ятниц[яа]|пятница|пт\.?)/i, '5'],
+      [/^(?:субот[аи]|суббота|сб\.?)/i, '6'],
+      [/^(?:неділ[яі]|воскресень[ея]|нд\.?|вс\.?)/i, '7']
+    ];
+    return clean
+      .split(/\r?\n/)
+      .map(raw => {
+        let l = raw.trim().replace(/^[-•*\s]+/, '').replace(/[–—]/g, '-').replace(/(\d{1,2})\.(\d{2})/g, '$1:$2');
+        for (const [re, num] of dayMap) {
+          if (re.test(l)) { l = l.replace(re, num); break; }
+        }
+        // Normalize Cyrillic week letters after day number: 3А -> 3A, 3Б/3В -> 3B
+        l = l.replace(/^([1-7])\s*А(?=\s)/i, '$1A').replace(/^([1-7])\s*[БВ](?=\s)/i, '$1B');
+        return l.trim();
+      })
+      .filter(line => /^[1-7]\s*[AB]?\s+\d{1,2}:\d{2}/i.test(line));
+  }
+
+    function findSubjectLink(map, subj) {
+    if (!map || !map.size || !subj) return '';
+    const norm = s => String(s || '').toLocaleLowerCase('uk-UA').replace(/[^a-zа-яіїєґ0-9]+/g, ' ').trim();
+    const target = norm(subj);
+    if (!target) return '';
+    const tWords = target.split(' ').filter(w => w.length >= 2);
+    const aliases = [
+      ['англ', 'english'],
+      ['укр літ', 'українська література'],
+      ['укр мова', 'українська мова'],
+      ['заруб', 'зарубіжна'],
+      ['фізк', 'фізична'],
+      ['муз', 'музичне'],
+      ['образотв', 'образотворче'],
+      ['з б д', 'збд'],
+      ['збд', 'географія'],
+      ['культ добр', 'кд'],
+      ['пізнаєм', 'пізнаємо'],
+      ['громад', 'громадянська'],
+      ['др і театр', 'драматургія']
+    ];
+    let bestUrl = '';
+    let bestScore = 0;
+    for (const [k, url] of map.entries()) {
+      const kn = norm(k);
+      if (!kn || !url) continue;
+      if (kn === target) return url;
+      let score = 0;
+      if (kn.includes(target) || target.includes(kn)) score += 6;
+      const kCompact = kn.replace(/\s+/g, '');
+      const tCompact = target.replace(/\s+/g, '');
+      if (kCompact.includes(tCompact) || tCompact.includes(kCompact)) score += 4;
+      for (const w of tWords) {
+        if (kn.includes(w.slice(0, 4))) score += 2;
+      }
+      for (const [a, b] of aliases) {
+        if ((target.includes(a) && kn.includes(b)) || (target.includes(b) && kn.includes(a))) score += 8;
+      }
+      if (score > bestScore) { bestScore = score; bestUrl = url; }
+    }
+    return bestScore >= 4 ? bestUrl : '';
   }
 
     const APP_VERSION = (() => {
@@ -3522,6 +3620,52 @@
 
     const linksBtns = document.createElement('div');
     linksBtns.className = 'sched-row';
+    const pasteLinksBtn = document.createElement('button');
+    pasteLinksBtn.textContent = '📋 Вставити';
+    pasteLinksBtn.title = 'Вставити посилання прямо з буфера (з Telegram / Viber / нотаток)';
+    pasteLinksBtn.addEventListener('click', async () => {
+      try {
+        const clip = await navigator.clipboard.readText();
+        if (!clip || !clip.trim()) {
+          schedStatus.textContent = 'Буфер обміну порожній — скопіюй список посилань';
+          return;
+        }
+        linksArea.value = (linksArea.value.trim() ? linksArea.value.trim() + '\n' : '') + clip.trim();
+        const found = parseSubjectLinksText(linksArea.value).size;
+        schedStatus.textContent = `Вставлено з буфера! Знайдено предметів з посиланнями: ${found}`;
+      } catch (_) {
+        schedStatus.textContent = 'Браузер не дав доступ до буфера — встав вручну в поле вище (Ctrl+V / довгий тап)';
+        linksArea.focus();
+      }
+    });
+
+    const autoLinkBtn = document.createElement('button');
+    autoLinkBtn.textContent = '🔗 Підставити у розклад';
+    autoLinkBtn.title = 'Автоматично підставити посилання з Блокнота у всі уроки нижче';
+    autoLinkBtn.addEventListener('click', () => {
+      const map = parseSubjectLinksText(linksArea.value || '');
+      if (!map.size) {
+        schedStatus.textContent = 'Спочатку встав посилання у «Блокнот» вище';
+        return;
+      }
+      let matched = 0;
+      const updated = (schedArea.value || '').split(/\r?\n/).map(line => {
+        const trimmed = line.trim();
+        if (!trimmed || /https?:\/\//i.test(trimmed)) return line;
+        const parts = trimmed.split('|').map(s => s.trim());
+        if (parts.length < 2) return line;
+        const subj = parts[1];
+        const url = findSubjectLink(map, subj);
+        if (url) {
+          matched++;
+          return `${parts[0]} | ${subj} | ${url}`;
+        }
+        return line;
+      });
+      schedArea.value = updated.join('\n');
+      schedStatus.textContent = `🔗 Підставлено посилань: ${matched}. Перевір і натисни «Зберегти розклад».`;
+    });
+
     const importLinksBtn = document.createElement('button');
     importLinksBtn.textContent = '📄 Імпорт .txt';
     const exportLinksBtn = document.createElement('button');
@@ -3530,7 +3674,7 @@
     linksFileInput.type = 'file';
     linksFileInput.accept = '.txt,text/plain';
     linksFileInput.style.display = 'none';
-    linksBtns.append(importLinksBtn, exportLinksBtn, linksFileInput);
+    linksBtns.append(pasteLinksBtn, autoLinkBtn, importLinksBtn, exportLinksBtn, linksFileInput);
 
     const schedLabel = document.createElement('div');
     schedLabel.className = 'settings-field';
@@ -4166,10 +4310,12 @@
       }
       schedStatus.textContent = 'Розпізнаю розклад з фото через Gemini…';
       try {
-        const dataUrl = await readFileAsDataUrl(file);
-        const [meta, base64] = dataUrl.split(',');
-        const mimeMatch = /data:([^;]+);base64/.exec(meta || '');
-        const img = { base64, mimeType: mimeMatch ? mimeMatch[1] : 'image/jpeg' };
+        const img = await compressImageFileForAi(file, 1400, 0.78);
+        if (!img.base64) {
+          schedStatus.textContent = 'Не вдалося прочитати фото';
+          photoSchedInput.value = '';
+          return;
+        }
         const linksText = linksArea.value.trim() || extractSubjectLinksText(CONFIG.LESSON_SCHEDULE);
         const prompt = [
           'Розпізнай шкільний розклад з цього фото.',
@@ -4181,13 +4327,9 @@
           linksText || '(список посилань порожній)',
           'Використовуй лише точні посилання зі списку. Не підбирай і не створюй URL самостійно. Якщо предмет або час не вдається впевнено прочитати — не додавай урок.'
         ].join('\n');
-        const reply = await askGemini(prompt, img, { thinkingLevel: 'medium', maxOutputTokens: 2000, timeout: 35000 });
+        const reply = await askGemini(prompt, img, { thinkingLevel: 'low', maxOutputTokens: 2000, timeout: 30000 });
         if (reply) {
-          const clean = reply.replace(/```[a-z]*|```/gi, '').trim();
-          const matchedLines = clean
-            .split(/\r?\n/)
-            .map(l => l.trim().replace(/(\d{1,2})\.(\d{2})/g, '$1:$2'))
-            .filter(line => /^[1-7]\s*[ABАВБ]?\s+\d{1,2}:\d{2}/i.test(line));
+          const matchedLines = normalizePhotoScheduleLines(reply);
           schedArea.value = matchedLines.join('\n');
           const withLinks = parseScheduleEditorText(schedArea.value, parseSubjectLinksText(linksText)).length;
           if (matchedLines.length > 0 && withLinks === 0) {
