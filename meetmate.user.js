@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      5.3.1
+// @version      5.3.3
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -4537,6 +4537,16 @@
       data: JSON.stringify(body || {})
     });
     const data = JSON.parse(res.responseText || '{}');
+    if (res.status === 401) {
+      CONFIG.CLOUD_TOKEN = '';
+      saveSettingsObject({ CLOUD_TOKEN: '' });
+      setStatus(CONFIG.APP_LANG === 'ru'
+        ? '🔒 Сессия завершена — введи новый код (/code) в Настройки → Система'
+        : '🔒 Сесія завершена — введи новий код (/code) у Налаштування → Система', 'alert');
+      const err = new Error('Сесія завершена (401)');
+      err.status = 401;
+      throw err;
+    }
     if (res.status < 200 || res.status >= 300 || data.ok === false) {
       const err = new Error(data.error || `Cloud HTTP ${res.status}`);
       err.status = res.status;
@@ -10122,7 +10132,17 @@
       updateWhisperBtnUi('idle');
       setStatus('🎙 Розумний Whisper (VAD): пропускає тишу, не ріже слова…', 'active');
 
-      audioTracks[0].addEventListener('ended', () => stopWhisperTabListener(), { once: true });
+      audioTracks[0].addEventListener('ended', () => {
+        const wasActive = Boolean(STATE.whisperActive);
+        stopWhisperTabListener();
+        if (wasActive && isInActiveCall()) {
+          const msg = CONFIG.APP_LANG === 'ru'
+            ? '⚠️ Захват звука (Whisper) оборвался — поток вкладки пропал. Переключился обратно на субтитры.'
+            : '⚠️ Захоплення звуку (Whisper) обірвалося — потік вкладки зник. Перемкнувся назад на субтитри.';
+          setStatus(msg, 'alert');
+          try { if (typeof sendTelegram === 'function') void sendTelegram(msg); } catch (_) {}
+        }
+      }, { once: true });
 
       const mimePref = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus'].find(
         m => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(m)
