@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      5.3.5
+// @version      5.3.6
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -5899,6 +5899,34 @@
     return false;
   }
 
+  function collectZoomDocs() {
+    const docs = [document];
+    const seen = new Set([document]);
+    const walk = (root) => {
+      let nodes = [];
+      try { nodes = [...root.querySelectorAll('*')]; } catch (_) { return; }
+      for (const n of nodes) {
+        if (n.shadowRoot && !seen.has(n.shadowRoot)) {
+          seen.add(n.shadowRoot);
+          docs.push(n.shadowRoot);
+          walk(n.shadowRoot);
+        }
+        if (n.tagName === 'IFRAME') {
+          try {
+            const idoc = n.contentDocument;
+            if (idoc && !seen.has(idoc)) {
+              seen.add(idoc);
+              docs.push(idoc);
+              walk(idoc);
+            }
+          } catch (_) {}
+        }
+      }
+    };
+    walk(document);
+    return docs;
+  }
+
   function findZoomCaptionsRoot() {
     const selectors = [
       '.live-transcription-subtitle__box',
@@ -5907,17 +5935,52 @@
       '[class*="live-transcription-subtitle"]',
       '[class*="closed-caption"]',
       '[class*="caption-window"]',
+      '[class*="caption-box"]',
+      '[class*="subtitle-box"]',
+      '[class*="caption-container"]',
+      '[class*="captions-container"]',
+      '[data-testid*="caption" i]',
       '[aria-label*="live transcript" i]',
       '[aria-label*="caption" i]',
-      '[aria-label*="субтитр" i]'
+      '[aria-label*="субтитр" i]',
+      '[aria-label*="титр" i]'
     ];
-    for (const sel of selectors) {
-      const el = [...document.querySelectorAll(sel)].find(node => {
+    const docs = collectZoomDocs();
+    for (const doc of docs) {
+      for (const sel of selectors) {
+        let list = [];
+        try { list = [...doc.querySelectorAll(sel)]; } catch (_) { continue; }
+        const el = list.find(node => {
+          if (isHelperOrControlElement(node)) return false;
+          if (node.closest && node.closest('[role="dialog"], [role="alertdialog"], #meet-ua-helper-host')) return false;
+          const r = node.getBoundingClientRect();
+          if (r.width < 80 || r.height < 16 || r.height > 320) return false;
+          const txt = normalizeText(node.innerText || '');
+          return txt.length >= 2 && !/(?:задать язык субтитров|язык субтитров|мова субтитрів|ознакомьтесь с продуктами|повысить план|admin center)/i.test(txt);
+        });
+        if (el) return el;
+      }
+    }
+    // Structural fallback for Zoom Workplace Web floating caption bubble (box with gear/settings icon + live speech text)
+    const vh = window.innerHeight || 800;
+    for (const doc of docs) {
+      let candidates = [];
+      try { candidates = [...doc.querySelectorAll('div, section, aside')]; } catch (_) { continue; }
+      const hit = candidates.find(node => {
         if (isHelperOrControlElement(node)) return false;
+        if (node.closest && node.closest('[role="dialog"], [role="alertdialog"], header, nav, #meet-ua-helper-host')) return false;
         const r = node.getBoundingClientRect();
-        return r.width >= 80 && r.height >= 16;
+        if (r.width < 200 || r.width > 900 || r.height < 42 || r.height > 230) return false;
+        // Floating caption bubble sits in the upper or lower band, not covering the whole screen
+        if (r.top > vh * 0.25 && r.bottom < vh * 0.72) return false;
+        const txt = normalizeText(node.innerText || '');
+        if (txt.length < 3 || txt.length > 600) return false;
+        if (/(?:участник|пригласить|повысить план|admin center|download|ознакомьтесь|zoom workplace|моих заметок|my notes|язык субтитров|мова субтитрів)/i.test(txt)) return false;
+        const hasGear = Boolean(node.querySelector('button[aria-label*="настро" i], button[aria-label*="setting" i], button[aria-label*="caption" i], button[aria-label*="субтитр" i], button[aria-label*="more" i], button[aria-label*="параметр" i], svg[class*="setting" i]'));
+        const isLive = node.getAttribute('aria-live') === 'polite' || node.getAttribute('aria-live') === 'assertive';
+        return hasGear || isLive;
       });
-      if (el) return el;
+      if (hit) return hit;
     }
     return null;
   }
@@ -8848,7 +8911,7 @@
           return;
         }
 
-        setStatus('Перевір субтитри у Meet (кнопка натиснута)', 'waiting');
+        setStatus(IS_ZOOM ? 'Перевір субтитри у Zoom (кнопка натиснута)' : 'Перевір субтитри у Meet (кнопка натиснута)', 'waiting');
         return;
       }
 
@@ -9922,11 +9985,25 @@
       return;
     }
 
-    const target = findButtonByLabel(/join now|ask to join|приєднатися|долучитися|войти|присоединиться|попросити приєднатися/i);
+    let target = null;
+    if (IS_ZOOM) {
+      // On us04web.zoom.us/j/... always prefer "Join from browser" instead of "Launch Desktop App"
+      const zoomCandidates = [...document.querySelectorAll('a, button, [role="button"]')].filter(el => !el.closest('#meet-ua-helper-host'));
+      target = zoomCandidates.find(el => {
+        const t = normalizeText(`${el.getAttribute('aria-label') || ''} ${el.innerText || ''}`).toLocaleLowerCase('uk-UA');
+        return /(присоединиться\s+в\s+браузере|приєднатися\s+в\s+браузері|приєднатися\s+через\s+браузер|join\s+from\s+(?:your\s+)?browser|join\s+via\s+browser)/i.test(t);
+      }) || zoomCandidates.find(el => {
+        const t = normalizeText(`${el.getAttribute('aria-label') || ''} ${el.innerText || ''}`).toLocaleLowerCase('uk-UA');
+        if (/(через\s+приложение|через\s+додаток|launch\s+meeting|desktop\s+app|установи|загрузит)/i.test(t)) return false;
+        return /^(присоединиться|приєднатися|join|войти)$/i.test(t);
+      });
+    } else {
+      target = findButtonByLabel(/join now|ask to join|приєднатися|долучитися|войти|присоединиться|попросити приєднатися/i);
+    }
     if (target) {
       target.click();
       STATE.joinedForCurrentPage = true;
-      setStatus('Надсилаю запит на вхід у Meet…', 'active');
+      setStatus(IS_ZOOM ? 'Входжу в Zoom через браузер…' : 'Надсилаю запит на вхід у Meet…', 'active');
     }
   }
 
@@ -9961,6 +10038,14 @@
       if (/(записывается|записується|being recorded)/i.test(dTxt)) {
         const okBtn = [...dlg.querySelectorAll('button')].find(b => /^(присоединиться|приєднатися|join|ок|ok|зрозуміло|понятно)$/i.test((b.innerText || '').trim()));
         if (okBtn) okBtn.click();
+      }
+      if (IS_ZOOM && /(язык\s+субтитров|мова\s+субтитрів|caption\s+language|speaking\s+language)/i.test(dTxt)) {
+        const saveBtn = [...dlg.querySelectorAll('button')].find(b => /^(сохранить|зберегти|save|ok|ок|применить|застосувати)$/i.test((b.innerText || '').trim()));
+        if (saveBtn) {
+          saveBtn.click();
+          STATE.captionsConfirmedOn = true;
+          setStatus('Субтитри Zoom увімкнено — очікую мовлення', 'active');
+        }
       }
     }
 
