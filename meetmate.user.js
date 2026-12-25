@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MeetMate
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      5.3.3
+// @version      5.3.5
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -177,23 +177,23 @@
     ['chat', 'Чат'],
     ['quick', 'Пульт'],
     ['summary', 'Конспект'],
-    ['tg', 'Тест TG'],
-    ['ai', 'Тест Gemini'],
+    ['tg', 'Перевірка TG'],
+    ['ai', 'Перевірка ШІ'],
     ['hud', 'HUD'],
     ['eco', '⚡ Еко'],
-    ['sim', '🧪 Тест'],
+    ['sim', '🧪 Тест виклику'],
     ['clear', 'Очистити']
   ];
 
   const ISLAND_PRESETS = {
     '1': {
+      mic: 'main', cam: 'main', leave: 'main', chat: 'main', summary: 'main', hud: 'main',
+      quick: 'more', tg: 'more', ai: 'more', sim: 'more', eco: 'more', clear: 'more'
+    },
+    '2': {
       mic: 'hide', cam: 'hide', leave: 'hide', chat: 'hide',
       tg: 'main', ai: 'main', summary: 'main', quick: 'main',
       hud: 'main', eco: 'main', sim: 'main', clear: 'main'
-    },
-    '2': {
-      mic: 'main', cam: 'main', leave: 'main', chat: 'main', quick: 'main', summary: 'main',
-      tg: 'more', ai: 'more', sim: 'more', eco: 'more', hud: 'more', clear: 'more'
     }
   };
 
@@ -202,10 +202,10 @@
       const raw = (typeof GM_getValue === 'function') ? GM_getValue(ISLAND_LAYOUT_KEY, '') : localStorage.getItem(ISLAND_LAYOUT_KEY);
       const parsed = raw ? JSON.parse(raw) : null;
       if (parsed && (parsed.mode === '1' || parsed.mode === '2' || parsed.mode === '3')) {
-        return { mode: parsed.mode, custom: { ...ISLAND_PRESETS['2'], ...(parsed.custom || {}) } };
+        return { mode: parsed.mode, custom: { ...ISLAND_PRESETS['1'], ...(parsed.custom || {}) } };
       }
     } catch (_) {}
-    return { mode: '1', custom: { ...ISLAND_PRESETS['2'] } };
+    return { mode: '1', custom: { ...ISLAND_PRESETS['1'] } };
   }
 
   function saveIslandLayout(cfg) {
@@ -225,8 +225,8 @@
     if (!map || !mainRow) return;
     const cfg = loadIslandLayout();
     const layout = cfg.mode === '3' ? cfg.custom : (ISLAND_PRESETS[cfg.mode] || ISLAND_PRESETS['1']);
-    const order = cfg.mode === '2'
-      ? ['mic', 'cam', 'leave', 'chat', 'quick', 'summary', 'tg', 'ai', 'hud', 'eco', 'sim', 'clear']
+    const order = cfg.mode === '1'
+      ? ['mic', 'cam', 'leave', 'chat', 'summary', 'hud', 'quick', 'tg', 'ai', 'eco', 'sim', 'clear']
       : ['tg', 'ai', 'summary', 'quick', 'hud', 'eco', 'sim', 'clear', 'mic', 'cam', 'leave', 'chat'];
     const mainNodes = [];
     const moreNodes = [];
@@ -388,10 +388,10 @@
       if (map.chat) map.chat.textContent = mmLang('Чат', 'Чат');
       if (map.quick) map.quick.textContent = mmLang('Пульт', 'Пульт');
       if (map.summary) map.summary.textContent = mmLang('Конспект', 'Конспект');
-      if (map.tg) map.tg.textContent = mmLang('Тест TG', 'Тест TG');
-      if (map.ai) map.ai.textContent = mmLang('Тест Gemini', 'Тест Gemini');
+      if (map.tg) map.tg.textContent = mmLang('Перевірка TG', 'Проверка TG');
+      if (map.ai) map.ai.textContent = mmLang('Перевірка ШІ', 'Проверка ИИ');
       if (map.eco) map.eco.textContent = CONFIG.ECO_MODE ? mmLang('⚡ Еко: ВКЛ', '⚡ Эко: ВКЛ') : mmLang('⚡ Еко', '⚡ Эко');
-      if (map.sim) map.sim.textContent = mmLang('🧪 Тест', '🧪 Тест');
+      if (map.sim) map.sim.textContent = mmLang('🧪 Тест виклику', '🧪 Тест вызова');
       if (map.clear) map.clear.textContent = mmLang('Очистити', 'Очистить');
     }
     if (STATE.islandMoreBtn) STATE.islandMoreBtn.textContent = STATE.islandMoreOpen ? mmLang('Ще ▴', 'Ещё ▴') : mmLang('Ще ▾', 'Ещё ▾');
@@ -1565,14 +1565,14 @@
     const style = document.createElement('style');
     style.textContent = [
       '*{box-sizing:border-box}',
-      '.panel{min-width:250px;max-width:315px;background:#20242b;color:#f4f6f8;border:1px solid #4b535e;border-radius:14px;padding:12px 13px;box-shadow:0 4px 18px #0006}',
+      '.panel{min-width:248px;max-width:315px;max-height:calc(100vh - 16px);overflow-y:auto;background:#20242b;color:#f4f6f8;border:1px solid #4b535e;border-radius:14px;padding:10px 12px;box-shadow:0 4px 18px #0006}',
       '.head{display:flex;align-items:center;gap:8px;font-size:15px;font-weight:700;margin-bottom:7px}',
       '.dot{width:10px;height:10px;border-radius:50%;background:#d6a33a;flex:none}',
       '.status{font-size:13px;color:#d2d7de;overflow-wrap:anywhere;margin-bottom:10px}',
-      '.buttons{display:flex;gap:8px;flex-wrap:wrap}',
-      'button{border:1px solid #56606c;background:#343b45;color:#fff;border-radius:9px;padding:10px 12px;font-size:13px;font-weight:600;min-height:38px;cursor:pointer}',
+      '.buttons{display:flex;gap:6px;flex-wrap:wrap}',
+      'button{border:1px solid #56606c;background:#343b45;color:#fff;border-radius:9px;padding:7px 10px;font-size:12px;font-weight:600;min-height:32px;cursor:pointer}',
       'button:active{background:#4a5563}',
-      '.small{opacity:.75;font-size:11px;margin-top:8px}',
+      '.small{opacity:.78;font-size:11px;margin-top:6px;padding-bottom:2px;line-height:1.25}',
       'button.on{background:#2d6a4f;border-color:#40916c}',
       'button.off{background:#5c2b2b;border-color:#8c3b3b}',
       '.quick-island{position:fixed;bottom:215px;right:12px;width:230px;background:#1b1f26;color:#f4f6f8;border:1px solid #4b535e;border-radius:14px;padding:10px;box-shadow:0 6px 22px #0008;display:none;flex-direction:column;gap:8px}',
@@ -1621,11 +1621,11 @@
 
     const tgBtn = document.createElement('button');
     tgBtn.id = 'tg';
-    tgBtn.textContent = 'Тест TG';
+    tgBtn.textContent = 'Перевірка TG';
 
     const aiBtn = document.createElement('button');
     aiBtn.id = 'ai';
-    aiBtn.textContent = 'Тест Gemini';
+    aiBtn.textContent = 'Перевірка ШІ';
 
     const summaryBtn = document.createElement('button');
     summaryBtn.id = 'summary';
@@ -1636,7 +1636,7 @@
     quickToggleBtn.textContent = 'Пульт';
 
     const simTestBtn = document.createElement('button');
-    simTestBtn.textContent = '🧪 Тест';
+    simTestBtn.textContent = '🧪 Тест виклику';
     simTestBtn.title = 'Тихий симулятор фраз без мікрофона';
     simTestBtn.addEventListener('click', () => openSilentSimulator());
     const clearBtn = document.createElement('button');
@@ -2824,7 +2824,7 @@
 
     const modeHint = document.createElement('div');
     modeHint.style.cssText = 'font-size:11px;opacity:.78;line-height:1.35;';
-    modeHint.textContent = '1 — як зараз · 2 — Мікро, Камера, Вийти, Чат, Пульт, Конспект + «Ще» · 3 — свій набір';
+    modeHint.textContent = '1 — Мікро, Камера, Вийти, Чат, Конспект, HUD + «Ще» · 2 — розширений (Пульт, перевірки, Еко) · 3 — свій набір';
 
     const curLayoutInit = loadIslandLayout();
     for (const [id, label] of ISLAND_BUTTON_DEFS) {
@@ -3387,7 +3387,7 @@
         );
         thDetails.append(thSummary, thBody);
         return thDetails;
-      })(), advKeysDetails, expRow, openSchedBtn
+      })(), advKeysDetails
     );
     const widePcRow = document.createElement('div');
     widePcRow.className = 'mm-span-full';
@@ -3560,9 +3560,10 @@
       schedJumpCard.append(schedJumpTitle, schedJumpText, schedJumpBtn);
       moveTo('sched', schedJumpCard);
 
+      const expCard = makeProCard('Експорт тижневого конспекту', expRow);
       moveTo('sys',
         fCloudUrl.wrap, fPairCode.wrap, pairBtn, revokeBtn,
-        cardLogic, cardVad, cardSnd, cardProf, advKeysDetails
+        expCard, cardLogic, cardVad, cardSnd, cardProf, advKeysDetails
       );
 
       // Apply Top vs Left sidebar navigation layout
