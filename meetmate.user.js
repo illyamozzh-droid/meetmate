@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Masya (Meet/Zoom)
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      5.4.2
+// @version      5.5.1
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -231,6 +231,7 @@
       : ['tg', 'ai', 'summary', 'quick', 'hud', 'eco', 'sim', 'clear', 'mic', 'cam', 'leave', 'chat'];
     const mainNodes = [];
     const moreNodes = [];
+    const quickNodes = [];
     for (const id of order) {
       const btn = map[id];
       if (!btn) continue;
@@ -241,10 +242,45 @@
       } else if (place === 'more') {
         btn.style.display = '';
         moreNodes.push(btn);
+      } else if (place === 'quick' && id !== 'quick') {
+        btn.style.display = '';
+        quickNodes.push(btn);
       } else {
         btn.style.display = 'none';
       }
     }
+
+    // Populate floating Пульт cleanly without duplicating island buttons!
+    const qi = STATE.quickIslandEl;
+    if (qi) {
+      const fixed = (STATE.quickFixedBtns || []).filter(Boolean);
+      const calls = (STATE.quickCallBtns || []).filter(Boolean);
+      if (cfg.mode === '3') {
+        // In custom Mode 3: only show what the user actually put into "У «Пульт»"
+        // If empty, hide both the Пульт button and the floating Пульт card!
+        if (quickNodes.length > 0) {
+          if (map.quick && !mainNodes.includes(map.quick) && !moreNodes.includes(map.quick)) {
+            map.quick.style.display = '';
+            mainNodes.push(map.quick);
+          }
+          calls.forEach(c => { c.style.display = 'none'; });
+          qi.replaceChildren(...quickNodes);
+        } else {
+          if (map.quick) map.quick.style.display = 'none';
+          qi.classList.remove('open');
+          qi.replaceChildren(...fixed);
+        }
+      } else if (cfg.mode === '1') {
+        // Mode 1 already has mic/cam/leave/chat on the island — hide duplicates inside Пульт!
+        calls.forEach(c => { c.style.display = 'none'; });
+        qi.replaceChildren(...fixed);
+      } else {
+        // Mode 2 hides call buttons on the island — show full call controls inside Пульт
+        calls.forEach(c => { c.style.display = ''; });
+        qi.replaceChildren(...calls, ...fixed);
+      }
+    }
+
     if (STATE.whisperBtn) {
       STATE.whisperBtn.style.display = CONFIG.PC_MODE ? '' : 'none';
       if (CONFIG.PC_MODE) mainNodes.push(STATE.whisperBtn);
@@ -404,7 +440,7 @@
         general: mmLang('⚡ Основне', '⚡ Основное'),
         look: mmLang('🎨 Вигляд', '🎨 Внешний вид'),
         chip: mmLang('🎮 Ігри', '🎮 Игры'),
-        masya: mmLang('🐾 Мася', '🐾 Мася'),
+        masya: mmLang('🐾 Компаньйон', '🐾 Компаньон'),
         keys: mmLang('⌨ Клавіші', '⌨ Клавиши'),
         sched: mmLang('📅 Розклад', '📅 Расписание'),
         sys: mmLang('🔧 Система', '🔧 Система')
@@ -1313,11 +1349,18 @@
     }
   }
 
-  const CALLOUT_CUE_RE = /(\?|(?<!\p{L})(ти тут|ты тут|ти є|ты есть|відповідай|отвечай|відповідь|ответ|прочитай|читай|скажи|назви|назови|будь ласка|пожалуйста|давай|включи|увімкни|мікро|микро|камеру|не чути|не слышно|підключись|подключись|що скажеш|что скажешь|до дошки|к доске|далі|дальше|перевір|проверь|продовжуй|продолжай|твій|твоя|твоє|твой|твоя|твоё|слухаєш|слушаешь|де ти|где ты|зараз|сейчас|хто|кто|приклади|номер|завдання|задание)(?!\p{L}))/iu;
+  const CALLOUT_CUE_RE = /(\?|(?<!\p{L})(ти тут|ты тут|ти є|ты есть|відповідай|отвечай|відповідь|ответ|прочитай|читай|скажи|назви|назови|будь ласка|пожалуйста|давай|включи|увімкни|мікро|микро|камеру|не чути|не слышно|слышно|підключись|подключись|що скажеш|что скажешь|до дошки|к доске|далі|дальше|перевір|проверь|продовжуй|продолжай|твій|твоя|твоє|твой|твоё|слухаєш|слушаешь|де ти|где ты|зараз|сейчас|хто|кто|приклади|номер|завдання|задание|готов|готова|реши|покажи|повтори|твоя очередь|твоя черга|следующий|наступний|are you here|are you there|your turn|go ahead|please read|read please|answer|speak|tell us|can you hear|unmute|turn on mic|turn on camera|next one|what do you think|continue|ready|please|jsi tady|jste tady|jseš tady|přečti|čti|odpověz|řekni|prosím|pokračuj|další|zkus|můžeš|slyšíš|zapni mikrofon|zapni kameru|co myslíš|připraven|připravena|tvoje řada|vaše řada)(?!\p{L}))/iu;
 
   function normalizeAsrPhonetic(raw) {
     let s = String(raw || '').toLocaleLowerCase('uk-UA').trim();
     if (!s) return '';
+    // Pre-map Czech / Polish / European diacritics BEFORE NFD stripping so sounds survive!
+    s = s
+      .replace(/ž/g, 'ж').replace(/š/g, 'ш').replace(/č/g, 'ч').replace(/ř/g, 'р')
+      .replace(/ď/g, 'д').replace(/ť/g, 'т').replace(/ň/g, 'н').replace(/ě/g, 'е')
+      .replace(/ů/g, 'у').replace(/ł/g, 'л').replace(/ß/g, 'с');
+    // Strip remaining combining diacritics (á, é, í, ý, ú, ä, ö, ü, ó, ñ, etc.)
+    s = s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
     // 100% universal mixed-script & Latin -> Cyrillic transliteration (works for ANY name!)
     const hasLat = /[a-z]/.test(s);
     const hasCyr = /[а-яіїєґ]/.test(s);
@@ -1748,6 +1791,7 @@
 
     const quickIsland = document.createElement('div');
     quickIsland.className = 'quick-island';
+    STATE.quickIslandEl = quickIsland;
 
     const quickCamBtn = document.createElement('button');
     quickCamBtn.className = 'quick-btn';
@@ -1787,6 +1831,8 @@
     quickNotesBtn.addEventListener('click', () => { try { toggleCheatSheet(); } catch (_) {} });
     quickExtrasRow.id = 'mm-quick-extras-row';
     quickExtrasRow.append(quickGameBtn, quickNotesBtn);
+    STATE.quickCallBtns = [quickCamBtn, quickMicBtn, quickChatBtn, quickLeaveBtn];
+    STATE.quickFixedBtns = [quickSettingsBtn, quickExtrasRow];
 
     const quickDragGrip = document.createElement('div');
     quickDragGrip.textContent = '⠿ Пульт';
@@ -2741,9 +2787,9 @@
 
     // Dedicated visible Chip Pet settings card right inside Pro Settings too!
     const cardChip = makeProCard(
-      (() => { const h = document.createElement('div'); h.textContent = '🐾 Мася (живий компаньйон)'; h.style.cssText = 'font-size:11.5px;font-weight:700;color:#7dd3fc;'; return h; })(),
-      makeSimpleSw('Увімкнути Масю', curInitTheme.masyaEnabled !== false, v => { saveUiTheme({ masyaEnabled: v }); try { applyMasyaPet(); } catch (_) {} }),
-      makeProSlider('Розмір Масі', 72, 220, 4, Number(curInitTheme.masyaSize) || 124, 'px', v => { saveUiTheme({ masyaSize: v }); try { applyMasyaPet(); } catch (_) {} }).el,
+      (() => { const h = document.createElement('div'); h.textContent = '🐾 Налаштування компаньйона'; h.style.cssText = 'font-size:11.5px;font-weight:700;color:#7dd3fc;'; return h; })(),
+      makeSimpleSw('Увімкнути компаньйона', curInitTheme.masyaEnabled !== false, v => { saveUiTheme({ masyaEnabled: v }); try { applyMasyaPet(); } catch (_) {} }),
+      makeProSlider('Розмір компаньйона', 72, 220, 4, Number(curInitTheme.masyaSize) || 124, 'px', v => { saveUiTheme({ masyaSize: v }); try { applyMasyaPet(); } catch (_) {} }).el,
       (() => {
         const cr = document.createElement('div');
         cr.style.cssText = 'display:flex;gap:4px;';
@@ -2823,7 +2869,7 @@
 
     const modeHint = document.createElement('div');
     modeHint.style.cssText = 'font-size:11px;opacity:.78;line-height:1.35;';
-    modeHint.textContent = '1 — Мікро, Камера, Вийти, Чат, Конспект, HUD + «Ще» · 2 — розширений (Пульт, перевірки, Еко) · 3 — свій набір';
+    modeHint.textContent = '1 — основні без дублів · 2 — розширений + Пульт дзвінка · 3 — свій набір (Основний / Ще / Пульт / Приховати; порожні ховаються)';
 
     const curLayoutInit = loadIslandLayout();
     for (const [id, label] of ISLAND_BUTTON_DEFS) {
@@ -2833,7 +2879,10 @@
       lbl.textContent = label;
       const sel = document.createElement('select');
       sel.style.cssText = 'font-size:11px;padding:2px 6px;border-radius:6px;background:rgba(15,23,42,0.85);color:#e2e8f0;border:1px solid rgba(255,255,255,0.18);';
-      for (const [val, txt] of [['main', 'Основний'], ['more', 'У «Ще»'], ['hide', 'Приховати']]) {
+      const optsList = id === 'quick'
+        ? [['main', 'Основний'], ['more', 'У «Ще»'], ['hide', 'Приховати']]
+        : [['main', 'Основний'], ['more', 'У «Ще»'], ['quick', 'У «Пульт»'], ['hide', 'Приховати']];
+      for (const [val, txt] of optsList) {
         const opt = document.createElement('option');
         opt.value = val;
         opt.textContent = txt;
@@ -3489,12 +3538,12 @@
 
       const tabDefs = [
         ['general', '⚡ Основне'],
+        ['masya', '🐾 Компаньйон'],
         ['look', '🎨 Вигляд'],
         ['chip', '🎮 Ігри'],
         ['keys', '⌨ Клавіші'],
         ['sched', '📅 Розклад'],
-        ['sys', '🔧 Система'],
-        ['masya', '🐾 Мася']
+        ['sys', '🔧 Система']
       ];
       const panes = {};
       const tabBtns = {};
@@ -3536,36 +3585,193 @@
       );
       moveTo('look', skinRow, cardStyle, cardLayout, thDetailsEl);
       moveTo('chip', extrasDetails, cardTrail);
-      const masyaIntro = document.createElement('div');
-      masyaIntro.style.cssText = 'font-size:11.5px;opacity:.82;line-height:1.4;padding:8px 10px;border-radius:10px;background:rgba(56,189,248,0.08);border:1px solid rgba(56,189,248,0.22);color:#e0f2fe;';
-      masyaIntro.textContent = '🐾 Живий компаньйон у пам’ять про Масю. Спить у тиші, прокидається потягнутись і погратись, махає лапкою при вході, а при тригері одразу встає з «!».';
-      const masyaTestRow = document.createElement('div');
-      masyaTestRow.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;';
-      const masyaWaveBtn = document.createElement('button');
-      masyaWaveBtn.type = 'button'; masyaWaveBtn.className = 'quick-btn';
-      masyaWaveBtn.style.cssText = 'flex:1;min-width:110px;padding:7px 10px;font-size:11.5px;';
-      masyaWaveBtn.textContent = '👋 Привітання';
-      masyaWaveBtn.addEventListener('click', () => { try { setMasyaMood('wave', 0); } catch (_) {} });
-      const masyaAlertBtn = document.createElement('button');
-      masyaAlertBtn.type = 'button'; masyaAlertBtn.className = 'quick-btn';
-      masyaAlertBtn.style.cssText = 'flex:1;min-width:110px;padding:7px 10px;font-size:11.5px;';
-      masyaAlertBtn.textContent = '❗ Перевірити (!)';
-      masyaAlertBtn.addEventListener('click', () => { try { setMasyaMood('alert', 4000); } catch (_) {} });
-      const masyaResetBtn = document.createElement('button');
-      masyaResetBtn.type = 'button'; masyaResetBtn.className = 'quick-btn';
-      masyaResetBtn.style.cssText = 'flex:1;min-width:110px;padding:7px 10px;font-size:11.5px;';
-      masyaResetBtn.textContent = '↺ Скинути позицію';
-      masyaResetBtn.addEventListener('click', () => {
-        try {
-          if (typeof GM_setValue === 'function') GM_setValue(MASYA_POS_KEY, '');
-          localStorage.removeItem(MASYA_POS_KEY);
-          const el = document.getElementById('meetmate-masya-pet');
-          if (el) { el.style.top = el.style.right = ''; el.style.left = '14px'; el.style.bottom = '14px'; }
-          applyMasyaPet();
-        } catch (_) {}
+      const compStudioIntro = document.createElement('div');
+      compStudioIntro.style.cssText = 'font-size:11.5px;opacity:.84;line-height:1.4;padding:8px 10px;border-radius:10px;background:rgba(56,189,248,0.08);border:1px solid rgba(56,189,248,0.22);color:#e0f2fe;';
+      compStudioIntro.textContent = '🐾 Персональний живий компаньйон у кутку екрана. Можна залишити стандартний пак, перейменувати, завантажити свій пак (.json / посилання) або замінити будь-який кадр окремо.';
+
+      const compNameRow = document.createElement('div');
+      compNameRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;';
+      const compNameLbl = document.createElement('span'); compNameLbl.textContent = 'Ім’я компаньйона';
+      const compNameInp = document.createElement('input');
+      compNameInp.type = 'text';
+      compNameInp.placeholder = 'Напр., Котик, Піксель…';
+      compNameInp.value = String(curInitTheme.companionName || 'Мася');
+      compNameInp.style.cssText = 'flex:1;max-width:170px;padding:5px 8px;border-radius:8px;border:1px solid rgba(148,163,184,0.3);background:rgba(15,23,42,0.85);color:#f1f5f9;font-size:12px;';
+      compNameInp.addEventListener('change', () => {
+        saveUiTheme({ companionName: compNameInp.value.trim() || 'Компаньйон' });
+        refreshCompanionTitle();
       });
-      masyaTestRow.append(masyaWaveBtn, masyaAlertBtn, masyaResetBtn);
-      moveTo('masya', masyaIntro, cardChip, masyaTestRow);
+      compNameRow.append(compNameLbl, compNameInp);
+
+      const compTempoRow = document.createElement('div');
+      compTempoRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;margin-top:6px;';
+      const compTempoLbl = document.createElement('span'); compTempoLbl.textContent = 'Ритм поведінки';
+      const compTempoSel = document.createElement('select');
+      compTempoSel.style.cssText = 'padding:4px 8px;border-radius:8px;border:1px solid rgba(148,163,184,0.3);background:rgba(15,23,42,0.85);color:#f1f5f9;font-size:11.5px;';
+      for (const [val, txt] of [['calm', '😴 Спокійний (як кішка)'], ['relaxed', '🌿 Помірний'], ['lively', '⚡ Живий']]) {
+        const o = document.createElement('option'); o.value = val; o.textContent = txt;
+        if ((curInitTheme.companionTempo || 'calm') === val) o.selected = true;
+        compTempoSel.appendChild(o);
+      }
+      compTempoSel.addEventListener('change', () => {
+        saveUiTheme({ companionTempo: compTempoSel.value });
+        try { masyaPlanLife('idle'); } catch (_) {}
+      });
+      compTempoRow.append(compTempoLbl, compTempoSel);
+
+      const compTestRow = document.createElement('div');
+      compTestRow.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;';
+      const mkCompBtn = (txt, fn) => {
+        const b = document.createElement('button');
+        b.type = 'button'; b.className = 'quick-btn';
+        b.style.cssText = 'flex:1;min-width:95px;padding:6px 8px;font-size:11.5px;';
+        b.textContent = txt; b.addEventListener('click', fn); return b;
+      };
+      compTestRow.append(
+        mkCompBtn('👋 Привіт', () => { try { setMasyaMood('wave', 0); } catch (_) {} }),
+        mkCompBtn('❗ Тригер (!)', () => { try { setMasyaMood('alert', 4500); } catch (_) {} }),
+        mkCompBtn('😴 Сон', () => { try { setMasyaMood('sleep', 0); } catch (_) {} }),
+        mkCompBtn('↺ Позиція', () => {
+          try {
+            if (typeof GM_setValue === 'function') GM_setValue(MASYA_POS_KEY, '');
+            localStorage.removeItem(MASYA_POS_KEY);
+            const el = document.getElementById('meetmate-masya-pet');
+            if (el) { el.style.top = el.style.right = ''; el.style.left = '14px'; el.style.bottom = '14px'; }
+            applyMasyaPet();
+          } catch (_) {}
+        })
+      );
+
+      // Pack Import / Export (JSON file or URL!)
+      const packStatus = document.createElement('div');
+      packStatus.style.cssText = 'font-size:11px;opacity:.78;min-height:14px;';
+      const packInput = document.createElement('input');
+      packInput.type = 'file'; packInput.accept = '.json,application/json'; packInput.style.display = 'none';
+      packInput.addEventListener('change', async () => {
+        const f = packInput.files && packInput.files[0]; if (!f) return;
+        try {
+          const obj = JSON.parse(await f.text());
+          const frames = obj && obj.frames && typeof obj.frames === 'object' ? obj.frames : obj;
+          let count = 0;
+          for (const [k, v] of Object.entries(frames)) {
+            if (typeof v === 'string' && v.startsWith('data:image/')) {
+              await saveCustomCompanionFrame(k, v); count++;
+            }
+          }
+          if (obj && typeof obj.name === 'string' && obj.name.trim()) {
+            saveUiTheme({ companionName: obj.name.trim() });
+            compNameInp.value = obj.name.trim();
+            refreshCompanionTitle();
+          }
+          packStatus.textContent = `✅ Імпортовано кадрів: ${count}`;
+          setMasyaMood('wave', 0);
+        } catch (e) { packStatus.textContent = '❌ Помилка JSON-паку'; }
+        packInput.value = '';
+      });
+
+      const packUrlInp = document.createElement('input');
+      packUrlInp.type = 'url'; packUrlInp.placeholder = 'https://.../companion-pack.json';
+      packUrlInp.style.cssText = 'width:100%;padding:6px 8px;border-radius:8px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.85);color:#f1f5f9;font-size:11.5px;margin-top:6px;';
+
+      const packRow = document.createElement('div');
+      packRow.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;';
+      packRow.append(
+        mkCompBtn('📥 Імпорт JSON', () => packInput.click()),
+        mkCompBtn('🌐 З URL', async () => {
+          const u = packUrlInp.value.trim(); if (!u) return;
+          packStatus.textContent = '⏳ Завантажую пак…';
+          try {
+            const res = await fetch(u); if (!res.ok) throw new Error('HTTP ' + res.status);
+            const obj = await res.json();
+            const frames = obj && obj.frames && typeof obj.frames === 'object' ? obj.frames : obj;
+            let count = 0;
+            for (const [k, v] of Object.entries(frames)) {
+              if (typeof v === 'string' && v.startsWith('data:image/')) {
+                await saveCustomCompanionFrame(k, v); count++;
+              }
+            }
+            if (obj && typeof obj.name === 'string' && obj.name.trim()) {
+              saveUiTheme({ companionName: obj.name.trim() });
+              compNameInp.value = obj.name.trim();
+              refreshCompanionTitle();
+            }
+            packStatus.textContent = `✅ Завантажено кадрів: ${count}`;
+            setMasyaMood('wave', 0);
+          } catch (e) { packStatus.textContent = '❌ Не вдалося завантажити з URL'; }
+        }),
+        mkCompBtn('📤 Експорт JSON', () => {
+          const nm = String(loadUiTheme().companionName || 'Компаньйон').trim() || 'companion';
+          const merged = { ...MASYA_SPRITES, ...(STATE._customCompanionFrames || {}) };
+          const blob = new Blob([JSON.stringify({ name: nm, version: 1, frames: merged })], { type: 'application/json' });
+          const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+          a.download = `${nm.toLowerCase().replace(/[^a-z0-9а-яіїєґ_-]+/gi, '_')}_pack.json`;
+          a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+          packStatus.textContent = '📤 Пак експортовано у .json';
+        }),
+        mkCompBtn('🗑 Скинути все', async () => {
+          await clearAllCustomCompanionFrames();
+          saveUiTheme({ companionName: 'Мася', companionTempo: 'calm' });
+          compNameInp.value = 'Мася'; compTempoSel.value = 'calm';
+          refreshCompanionTitle(); setMasyaMood('idle', 0);
+          packStatus.textContent = '♻️ Повернуто стандартний пак';
+        })
+      );
+      const compPackCard = makeProCard('📦 Імпорт / експорт паку (з файлу або інтернету)', packUrlInp, packRow, packStatus, packInput);
+
+      // Per-frame uploader (PNG / WebP / GIF)
+      const framesDetails = document.createElement('details');
+      framesDetails.style.cssText = 'border:1px solid rgba(255,255,255,0.14);border-radius:10px;padding:8px 10px;background:rgba(255,255,255,0.03);';
+      const framesSummary = document.createElement('summary');
+      framesSummary.textContent = '🎞 Покадрова заміна (PNG / WebP / GIF)';
+      framesSummary.style.cssText = 'cursor:pointer;font-size:12px;font-weight:700;color:#e0f2fe;';
+      const framesList = document.createElement('div');
+      framesList.style.cssText = 'display:flex;flex-direction:column;gap:5px;margin-top:8px;';
+      const FRAME_LABELS = [
+        ['idle','Спокійно (idle)'], ['blink_1','Моргання 1'], ['blink_2','Моргання 2'],
+        ['wave_1','Привіт 1'], ['wave_2','Привіт 2'], ['wave_3','Привіт 3'],
+        ['alert','Тригер (!)'], ['think','Думає (?)'], ['sleep','Сон (zZz)'],
+        ['bored','Нудьгує (...)'], ['loaf_1','Лягає 1'], ['loaf_2','Буханка 2'],
+        ['stretch','Потягується'], ['wash','Вмивається'], ['tail','Хвостик'],
+        ['milk','Молочко'], ['laser','Лазер'], ['jump_1','Стрибок 1'], ['jump_2','Стрибок 2'],
+        ['play_ball','Клубок'], ['happy','Радий'], ['purr','Мурчить'],
+        ['eco','Еко (плед)'], ['error','Помилка (!?)'], ['drag','Перетягування']
+      ];
+      for (const [key, label] of FRAME_LABELS) {
+        const row = document.createElement('div');
+        row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11.5px;';
+        const lbl = document.createElement('span'); lbl.textContent = label; lbl.style.flex = '1';
+        const finp = document.createElement('input');
+        finp.type = 'file'; finp.accept = 'image/*'; finp.style.display = 'none';
+        finp.addEventListener('change', () => {
+          const f = finp.files && finp.files[0]; if (!f) return;
+          const rd = new FileReader();
+          rd.onload = async () => {
+            await saveCustomCompanionFrame(key, String(rd.result || ''));
+            packStatus.textContent = `✅ Оновлено кадр: ${label}`;
+            if (STATE._masyaImg) { STATE._masyaImg.dataset.frame = ''; masyaShowFrame(key, 'ms-breathe'); }
+          };
+          rd.readAsDataURL(f); finp.value = '';
+        });
+        const up = document.createElement('button');
+        up.type = 'button'; up.className = 'quick-btn';
+        up.style.cssText = 'padding:3px 8px;font-size:11px;width:auto;';
+        up.textContent = 'Завантажити';
+        up.addEventListener('click', () => finp.click());
+        const rst = document.createElement('button');
+        rst.type = 'button'; rst.className = 'quick-btn';
+        rst.style.cssText = 'padding:3px 7px;font-size:11px;width:auto;';
+        rst.textContent = '↺'; rst.title = 'Скинути цей кадр';
+        rst.addEventListener('click', async () => {
+          await deleteCustomCompanionFrame(key);
+          packStatus.textContent = `♻️ Скинуто кадр: ${label}`;
+        });
+        row.append(lbl, up, rst, finp);
+        framesList.appendChild(row);
+      }
+      framesDetails.append(framesSummary, framesList);
+
+      const compIdentityCard = makeProCard('✏️ Ім’я та характер', compNameRow, compTempoRow, compTestRow);
+      moveTo('masya', compStudioIntro, cardChip, compIdentityCard, compPackCard, framesDetails);
       moveTo('keys', hkDetails, cardHkOverlay);
 
       // Schedule quick card inside Розклад tab
@@ -7346,6 +7552,8 @@
     masyaEnabled: true,
     masyaSize: 124,
     masyaCorner: 'bl',
+    companionName: 'Мася',
+    companionTempo: 'calm',
     chipPetEnabled: false,
     chipPetSize: 88,
     chipPetCorner: 'tl',
@@ -11153,11 +11361,99 @@
     if (STATE._masyaTempTimer) { clearTimeout(STATE._masyaTempTimer); STATE._masyaTempTimer = null; }
   }
 
+  const COMPANION_IDB_NAME = 'meetmate_companion_db_v1';
+  const COMPANION_IDB_STORE = 'frames';
+  STATE._customCompanionFrames = STATE._customCompanionFrames || {};
+
+  function openCompanionDb() {
+    return new Promise((resolve, reject) => {
+      try {
+        const req = indexedDB.open(COMPANION_IDB_NAME, 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(COMPANION_IDB_STORE)) db.createObjectStore(COMPANION_IDB_STORE);
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      } catch (e) { reject(e); }
+    });
+  }
+
+  async function loadCustomCompanionFrames() {
+    try {
+      const db = await openCompanionDb();
+      await new Promise(resolve => {
+        const tx = db.transaction(COMPANION_IDB_STORE, 'readonly');
+        const st = tx.objectStore(COMPANION_IDB_STORE);
+        const req = st.openCursor();
+        req.onsuccess = e => {
+          const cur = e.target.result;
+          if (cur) {
+            STATE._customCompanionFrames[cur.key] = cur.value;
+            cur.continue();
+          } else resolve();
+        };
+        req.onerror = () => resolve();
+      });
+      if (STATE._masyaImg && STATE._masyaImg.dataset.frame) {
+        const f = STATE._masyaImg.dataset.frame;
+        const srcUrl = getCompanionFrameUrl(f);
+        if (srcUrl) STATE._masyaImg.src = srcUrl;
+      }
+    } catch (_) {}
+  }
+
+  async function saveCustomCompanionFrame(key, dataUrl) {
+    STATE._customCompanionFrames[key] = dataUrl;
+    const db = await openCompanionDb();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(COMPANION_IDB_STORE, 'readwrite');
+      tx.objectStore(COMPANION_IDB_STORE).put(dataUrl, key);
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+    });
+  }
+
+  async function deleteCustomCompanionFrame(key) {
+    delete STATE._customCompanionFrames[key];
+    const db = await openCompanionDb();
+    await new Promise(resolve => {
+      const tx = db.transaction(COMPANION_IDB_STORE, 'readwrite');
+      tx.objectStore(COMPANION_IDB_STORE).delete(key);
+      tx.oncomplete = resolve;
+      tx.onerror = resolve;
+    });
+  }
+
+  async function clearAllCustomCompanionFrames() {
+    STATE._customCompanionFrames = {};
+    const db = await openCompanionDb();
+    await new Promise(resolve => {
+      const tx = db.transaction(COMPANION_IDB_STORE, 'readwrite');
+      tx.objectStore(COMPANION_IDB_STORE).clear();
+      tx.oncomplete = resolve;
+      tx.onerror = resolve;
+    });
+  }
+
+  function getCompanionFrameUrl(name) {
+    if (STATE._customCompanionFrames && STATE._customCompanionFrames[name]) return STATE._customCompanionFrames[name];
+    return MASYA_SPRITES[name] || STATE._customCompanionFrames.idle || MASYA_SPRITES.idle || '';
+  }
+
+  function refreshCompanionTitle() {
+    const el = document.getElementById('meetmate-masya-pet');
+    const t = loadUiTheme();
+    const nm = String(t.companionName || 'Мася').trim() || 'Компаньйон';
+    if (el) el.title = `${nm} (клік — погладити, потягнути — перемістити)`;
+  }
+
   function masyaShowFrame(name, animCls = 'ms-breathe') {
     const img = STATE._masyaImg;
-    if (!img || !MASYA_SPRITES[name]) return;
-    if (img.dataset.frame !== name) {
-      img.src = MASYA_SPRITES[name];
+    const url = getCompanionFrameUrl(name);
+    if (!img || !url) return;
+    if (img.dataset.frame !== name || img.src !== url) {
+      img.src = url;
       img.dataset.frame = name;
     }
     if (animCls !== null && img.className !== animCls) {
@@ -11202,26 +11498,34 @@
     if (CONFIG.ECO_MODE || STATE._masyaDragging) return;
     let waitMs = 20000;
     let next = 'idle';
+    const _tm = loadUiTheme().companionTempo || 'calm';
+    const _mult = _tm === 'lively' ? 0.25 : (_tm === 'relaxed' ? 0.55 : 1);
     if (cur === 'wave' || cur === 'stretch' || cur === 'idle') {
-      waitMs = 20000 + Math.random() * 14000;
+      // Calm = real cat rests peacefully sitting for 3–5 minutes!
+      waitMs = (180000 + Math.random() * 120000) * _mult;
       const r = Math.random();
-      if (r < 0.30) next = 'wash';
-      else if (r < 0.56) next = 'bored';
-      else if (r < 0.72) next = 'tail';
-      else if (r < 0.85) next = 'milk';
-      else if (r < 0.93) next = 'laser';
+      if (r < 0.38) next = 'loaf';
+      else if (r < 0.62) next = 'bored';
+      else if (r < 0.78) next = 'wash';
+      else if (r < 0.88) next = 'tail';
+      else if (r < 0.94) next = 'milk';
+      else if (r < 0.97) next = 'laser';
       else next = 'jump';
     } else if (cur === 'bored') {
-      waitMs = 13000 + Math.random() * 8000;
+      waitMs = (120000 + Math.random() * 60000) * _mult;
       next = 'loaf';
     } else if (cur === 'loaf') {
-      waitMs = 18000 + Math.random() * 14000;
+      waitMs = (180000 + Math.random() * 120000) * _mult;
       next = 'sleep';
     } else if (cur === 'sleep') {
-      waitMs = 38000 + Math.random() * 26000;
+      // Peaceful long cat nap: 8–15 minutes!
+      waitMs = (480000 + Math.random() * 420000) * _mult;
       next = 'stretch';
+    } else if (cur === 'wash') {
+      waitMs = 24000 + Math.random() * 14000;
+      next = 'idle';
     } else {
-      waitMs = 8000 + Math.random() * 5000;
+      waitMs = 10000 + Math.random() * 6000;
       next = 'idle';
     }
     STATE._masyaLifeTimer = setTimeout(() => {
@@ -11318,13 +11622,13 @@
     if (!el) {
       el = document.createElement('div');
       el.id = 'meetmate-masya-pet';
-      el.title = 'Мася (клік — погладити, потягнути — перемістити)';
+      el.title = `${String(t.companionName || 'Мася').trim() || 'Компаньйон'} (клік — погладити, потягнути — перемістити)`;
       const img = document.createElement('img');
       img.alt = 'Masya';
       el.appendChild(img);
       STATE._masyaImg = img;
       // Preload sprites silently
-      Object.values(MASYA_SPRITES).forEach(u => { const p = new Image(); p.src = u; });
+      void loadCustomCompanionFrames(); Object.values(MASYA_SPRITES).forEach(u => { const p = new Image(); p.src = u; });
 
       // Saved position or default bottom-left
       let savedPos = null;
