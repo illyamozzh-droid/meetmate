@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Masya (Meet/Zoom)
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      5.9.2
+// @version      5.9.3
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -10584,7 +10584,7 @@
   function hideMeetMateInOuterZoomShell() {
     const host = document.getElementById('meet-ua-helper-host');
     if (host) host.style.display = 'none';
-    for (const id of ['meetmate-corner-img', 'meetmate-corner-anim', 'meetmate-chip-pet', 'meetmate-masya-pet', 'meetmate-masya-toys-bar', 'meetmate-hotkeys-overlay']) {
+    for (const id of ['meetmate-corner-img', 'meetmate-corner-anim', 'meetmate-chip-pet', 'meetmate-masya-pet', 'meetmate-masya-toys-bar', 'meetmate-masya-play-layer', 'meetmate-masya-toy-dot', 'meetmate-hotkeys-overlay']) {
       const el = document.getElementById(id);
       if (el) el.style.display = 'none';
     }
@@ -11666,7 +11666,7 @@
   // === MASYA (МАСЯ) — Living Companion v5.4.0 (25 WebP sprites, retro crisp frames + body physics) ===
   const MASYA_SPRITES = {};
   const DEFAULT_COMPANION_PACK_URL = 'https://raw.githubusercontent.com/illyamozzh-droid/meetmate/main/masya_pack.json';
-  const DEFAULT_COMPANION_PACK_VER = 3;
+  const DEFAULT_COMPANION_PACK_VER = 4;
   const MASYA_POS_KEY = 'meetmate_masya_pos_v1';
 
   function injectMasyaStyles() {
@@ -12140,7 +12140,14 @@
         if (!STATE._masyaDragging) return;
         STATE._masyaDragging = false;
         if (!moved) {
-          setMasyaMood('purr', 2800);
+          if (STATE._activeToy === 'bed') {
+            const seq = ['bed_1', 'bed_6', 'bed_2', 'bed_4', 'bed_7', 'bed_3', 'bed_8'];
+            STATE._bedStep = ((STATE._bedStep || 0) + 1) % seq.length;
+            const f = seq[STATE._bedStep];
+            masyaShowFrame(f, (f === 'bed_3' || f === 'bed_8') ? 'ms-sleep' : 'ms-purr');
+          } else {
+            setMasyaMood('purr', 3500);
+          }
         } else {
           const r = el.getBoundingClientRect();
           const data = JSON.stringify({ left: Math.round(r.left), top: Math.round(r.top) });
@@ -12160,13 +12167,221 @@
   }
 
   const MASYA_TOYS_POS_KEY = 'meetmate_masya_toys_pos_v1';
+
+  function masyaStopToyPlay() {
+    STATE._activeToy = '';
+    STATE._bedStep = 0;
+    const layer = document.getElementById('meetmate-masya-play-layer');
+    if (layer) layer.remove();
+    const dot = document.getElementById('meetmate-masya-toy-dot');
+    if (dot) dot.remove();
+    if (STATE._masyaImg) STATE._masyaImg.style.transform = '';
+    const bar = document.getElementById('meetmate-masya-toys-bar');
+    if (bar) {
+      bar.querySelectorAll('button[data-toy]').forEach(btn => {
+        btn.style.outline = '';
+        btn.style.background = 'rgba(30,41,59,0.78)';
+      });
+      const exitBtn = bar.querySelector('button[data-toy-exit]');
+      if (exitBtn) exitBtn.style.display = 'none';
+    }
+  }
+
+  function masyaMovePetTo(targetLeft, targetTop, durationMs = 420) {
+    const petEl = document.getElementById('meetmate-masya-pet');
+    if (!petEl) return;
+    const r = petEl.getBoundingClientRect();
+    const w = r.width || 124, h = r.height || 124;
+    const lx = Math.max(4, Math.min(window.innerWidth - w - 4, targetLeft));
+    const ty = Math.max(4, Math.min(window.innerHeight - h - 4, targetTop));
+    petEl.style.bottom = 'auto';
+    petEl.style.right = 'auto';
+    petEl.style.transition = `left ${durationMs}ms cubic-bezier(.22,1,.36,1), top ${durationMs}ms cubic-bezier(.22,1,.36,1)`;
+    petEl.style.left = Math.round(lx) + 'px';
+    petEl.style.top = Math.round(ty) + 'px';
+    setTimeout(() => { if (petEl) petEl.style.transition = ''; }, durationMs + 40);
+  }
+
+  function masyaReactToToyTap(toy, tx, ty) {
+    const petEl = document.getElementById('meetmate-masya-pet');
+    if (!petEl) return;
+    const r = petEl.getBoundingClientRect();
+    const cx = r.left + r.width / 2;
+    const cy = r.top + r.height / 2;
+    const dx = tx - cx;
+    const dy = ty - cy;
+    const dist = Math.hypot(dx, dy);
+
+    // Move floating toy target icon to where user tapped
+    let dot = document.getElementById('meetmate-masya-toy-dot');
+    if (!dot) {
+      dot = document.createElement('div');
+      dot.id = 'meetmate-masya-toy-dot';
+      dot.style.cssText = 'position:fixed;z-index:2147483639;pointer-events:none;font-size:26px;transform:translate(-50%,-50%);transition:left .18s ease-out,top .18s ease-out;filter:drop-shadow(0 2px 6px rgba(0,0,0,0.45));';
+      document.body.appendChild(dot);
+    }
+    if (toy === 'laser') {
+      dot.textContent = '';
+      dot.style.width = '14px';
+      dot.style.height = '14px';
+      dot.style.borderRadius = '50%';
+      dot.style.background = '#ff2a2a';
+      dot.style.boxShadow = '0 0 12px 4px rgba(255,42,42,0.85)';
+    } else {
+      dot.style.width = dot.style.height = dot.style.borderRadius = dot.style.background = dot.style.boxShadow = '';
+      dot.textContent = toy === 'wand' ? '🎀' : (toy === 'mouse' ? '🐭' : (toy === 'ball' ? '⚽' : ''));
+    }
+    dot.style.left = Math.round(tx) + 'px';
+    dot.style.top = Math.round(ty) + 'px';
+
+    // Flip sprite to face the tap (most right-facing sprites flip cleanly for left taps)
+    if (STATE._masyaImg) {
+      if (dx < -25) STATE._masyaImg.style.transform = 'scaleX(-1)';
+      else if (dx > 25) STATE._masyaImg.style.transform = '';
+    }
+
+    masyaClearTimers();
+
+    if (toy === 'wand') {
+      if (dist < 95) {
+        // Caught & hugging the ribbon!
+        const catchFrames = ['wand_4', 'wand_8', 'wand_7'];
+        const f = catchFrames[(STATE._toyCycle = ((STATE._toyCycle || 0) + 1) % catchFrames.length)];
+        masyaShowFrame(f, 'ms-purr');
+      } else if (dy < -75 && Math.abs(dx) < 150) {
+        // Reaching straight UP toward the ribbon!
+        const upF = (Math.random() < 0.5) ? 'wand_6' : 'wand_1';
+        masyaShowFrame(upF, 'ms-jump');
+      } else if (dy > 45 && dist > 120) {
+        // Low crouch ambush -> then pounce!
+        masyaShowFrame('wand_5', 'ms-alert');
+        STATE._masyaSeqTimer = setTimeout(() => {
+          masyaShowFrame('wand_3', 'ms-jump');
+          masyaMovePetTo(r.left + dx * 0.55, r.top + dy * 0.45, 420);
+        }, 420);
+      } else {
+        // Joyful leaping chase toward the side!
+        masyaShowFrame('wand_3', 'ms-jump');
+        masyaMovePetTo(r.left + dx * 0.62, r.top + dy * 0.52, 420);
+        STATE._masyaSeqTimer = setTimeout(() => {
+          masyaShowFrame(Math.abs(dy) < 60 ? 'wand_2' : 'wand_1', 'ms-breathe');
+        }, 520);
+      }
+    } else if (toy === 'mouse') {
+      if (dist < 95) {
+        const catchFrames = ['mouse_3', 'mouse_4', 'mouse_8'];
+        const f = catchFrames[(STATE._toyCycle = ((STATE._toyCycle || 0) + 1) % catchFrames.length)];
+        masyaShowFrame(f, f === 'mouse_8' ? 'ms-sleep' : 'ms-purr');
+      } else if (dy < -70) {
+        masyaShowFrame(Math.random() < 0.5 ? 'mouse_2' : 'mouse_6', 'ms-jump');
+      } else if (dist > 150) {
+        // Stalk crouch -> pounce across!
+        masyaShowFrame(Math.random() < 0.5 ? 'mouse_1' : 'mouse_5', 'ms-alert');
+        STATE._masyaSeqTimer = setTimeout(() => {
+          masyaShowFrame('mouse_7', 'ms-jump');
+          masyaMovePetTo(r.left + dx * 0.68, r.top + dy * 0.55, 400);
+        }, 380);
+      } else {
+        masyaShowFrame('mouse_7', 'ms-jump');
+        masyaMovePetTo(r.left + dx * 0.62, r.top + dy * 0.52, 380);
+      }
+    } else if (toy === 'ball') {
+      masyaShowFrame(dist < 100 ? 'ball_1' : 'ball_2', 'ms-jump');
+      masyaMovePetTo(r.left + dx * 0.72, r.top + dy * 0.58, 440);
+      STATE._masyaSeqTimer = setTimeout(() => { masyaShowFrame('ball_1', 'ms-breathe'); }, 480);
+    } else if (toy === 'laser') {
+      masyaShowFrame('laser', 'ms-alert');
+      if (dist > 90) {
+        masyaMovePetTo(r.left + dx * 0.78, r.top + dy * 0.65, 360);
+      }
+    }
+  }
+
+  function masyaStartToyPlay(toy) {
+    if (STATE._activeToy === toy) {
+      masyaStopToyPlay();
+      setMasyaMood(CONFIG.ECO_MODE ? 'eco' : 'idle', 0);
+      return;
+    }
+    masyaStopToyPlay();
+    STATE._activeToy = toy;
+
+    const bar = document.getElementById('meetmate-masya-toys-bar');
+    if (bar) {
+      bar.querySelectorAll('button[data-toy]').forEach(btn => {
+        const active = btn.dataset.toy === toy;
+        btn.style.outline = active ? '2px solid #f472b6' : '';
+        btn.style.background = active ? 'rgba(244,114,182,0.32)' : 'rgba(30,41,59,0.78)';
+      });
+      const exitBtn = bar.querySelector('button[data-toy-exit]');
+      if (exitBtn) exitBtn.style.display = 'flex';
+    }
+
+    if (toy === 'bed') {
+      // Cozy interactive bed: each tap cycles bed reactions
+      masyaClearTimers();
+      const seq = ['bed_1', 'bed_6', 'bed_2', 'bed_4', 'bed_7', 'bed_3', 'bed_8'];
+      STATE._bedStep = 0;
+      masyaShowFrame(seq[0], 'ms-purr');
+      // Don't block full screen for bed mode; tapping Masya herself cycles poses!
+      return;
+    }
+
+    if (toy === 'knead' || toy === 'box' || toy === 'milk' || toy === 'purr') {
+      setMasyaMood(toy, toy === 'purr' ? 6000 : 0);
+      masyaStopToyPlay();
+      return;
+    }
+
+    // Create interactive tap/play layer (only active while toy is picked!)
+    const layer = document.createElement('div');
+    layer.id = 'meetmate-masya-play-layer';
+    layer.style.cssText = 'position:fixed;inset:0;z-index:2147483635;cursor:crosshair;background:transparent;touch-action:none;';
+    layer.addEventListener('pointerdown', e => {
+      if (e.target.closest && e.target.closest('#meetmate-masya-toys-bar')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      masyaReactToToyTap(toy, e.clientX, e.clientY);
+    });
+    // Also allow gentle drag/sweep for laser & wand!
+    let sweeping = false;
+    layer.addEventListener('pointerdown', () => { sweeping = true; });
+    layer.addEventListener('pointerup', () => { sweeping = false; });
+    layer.addEventListener('pointercancel', () => { sweeping = false; });
+    let lastSweep = 0;
+    layer.addEventListener('pointermove', e => {
+      if (!sweeping && toy !== 'laser') return;
+      const now = Date.now();
+      if (now - lastSweep < 140) return;
+      lastSweep = now;
+      masyaReactToToyTap(toy, e.clientX, e.clientY);
+    });
+    document.body.appendChild(layer);
+
+    // Show ready pose immediately
+    masyaClearTimers();
+    if (toy === 'wand') masyaShowFrame('wand_5', 'ms-alert');
+    else if (toy === 'mouse') masyaShowFrame('mouse_1', 'ms-alert');
+    else if (toy === 'ball') masyaShowFrame('ball_1', 'ms-breathe');
+    else if (toy === 'laser') masyaShowFrame('laser', 'ms-alert');
+  }
+
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && STATE._activeToy) {
+      masyaStopToyPlay();
+      setMasyaMood(CONFIG.ECO_MODE ? 'eco' : 'idle', 0);
+    }
+  });
+
   function applyMasyaToysBar(t = loadUiTheme()) {
     const existing = document.getElementById('meetmate-masya-toys-bar');
     if (t.masyaEnabled === false || !t.companionToysBar) {
+      masyaStopToyPlay();
       if (existing) existing.remove();
       return;
     }
     if (isZoomOuterShellWithIframe && isZoomOuterShellWithIframe()) {
+      masyaStopToyPlay();
       if (existing) existing.style.display = 'none';
       return;
     }
@@ -12174,7 +12389,7 @@
     if (!bar) {
       bar = document.createElement('div');
       bar.id = 'meetmate-masya-toys-bar';
-      bar.style.cssText = 'position:fixed;z-index:2147483640;display:flex;align-items:center;gap:4px;padding:4px 7px;border-radius:999px;background:rgba(15,23,42,0.82);backdrop-filter:blur(8px);border:1px solid rgba(148,163,184,0.28);box-shadow:0 6px 20px rgba(0,0,0,0.35);user-select:none;touch-action:none;';
+      bar.style.cssText = 'position:fixed;z-index:2147483642;display:flex;align-items:center;gap:4px;padding:4px 7px;border-radius:999px;background:rgba(15,23,42,0.86);backdrop-filter:blur(8px);border:1px solid rgba(148,163,184,0.32);box-shadow:0 6px 20px rgba(0,0,0,0.4);user-select:none;touch-action:none;';
       const grip = document.createElement('span');
       grip.textContent = '⋮';
       grip.title = 'Потягнути';
@@ -12182,29 +12397,41 @@
       bar.appendChild(grip);
 
       const toys = [
-        ['🎀', 'Пір’ячко', () => setMasyaMood('wand', 0)],
-        ['🐭', 'Мишка', () => setMasyaMood('mouse', 0)],
-        ['⚽', 'М’ячик', () => setMasyaMood('ball', 0)],
-        ['🦋', 'Метелик', () => setMasyaMood('fly', 0)],
-        ['🛏', 'Лежанка', () => setMasyaMood('bed', 0)],
-        ['🔴', 'Лазер', () => setMasyaMood('laser', 0)],
-        ['🥛', 'Молочко', () => setMasyaMood('milk', 0)],
-        ['🍞', 'Плед', () => setMasyaMood('knead', 0)],
-        ['📦', 'Коробка', () => setMasyaMood('box', 0)],
-        ['🐾', 'Вушко', () => setMasyaMood('scratch', 0)],
-        ['💗', 'Погладити', () => setMasyaMood('purr', 6000)],
+        ['wand', '🎀', 'Пір’ячко (тапай по екрану!)'],
+        ['mouse', '🐭', 'Мишка (тапай по екрану!)'],
+        ['ball', '⚽', 'М’ячик (кидай по екрану!)'],
+        ['laser', '🔴', 'Лазер (водь по екрану!)'],
+        ['bed', '🛏', 'Лежанка (тапай по Масі!)'],
+        ['milk', '🥛', 'Молочко'],
+        ['knead', '🍞', 'Плед'],
+        ['box', '📦', 'Коробка'],
+        ['purr', '💗', 'Погладити'],
       ];
-      for (const [emo, title, fn] of toys) {
+      for (const [id, emo, title] of toys) {
         const b = document.createElement('button');
         b.type = 'button';
+        b.dataset.toy = id;
         b.textContent = emo;
         b.title = title;
-        b.style.cssText = 'border:none;background:rgba(30,41,59,0.75);color:#fff;width:28px;height:28px;border-radius:50%;cursor:pointer;font-size:14px;display:flex;align-items:center;justify-content:center;padding:0;transition:transform .12s;';
+        b.style.cssText = 'border:none;background:rgba(30,41,59,0.78);color:#fff;width:30px;height:30px;border-radius:50%;cursor:pointer;font-size:15px;display:flex;align-items:center;justify-content:center;padding:0;transition:transform .12s,background .12s;';
         b.addEventListener('pointerenter', () => { b.style.transform = 'scale(1.14)'; });
         b.addEventListener('pointerleave', () => { b.style.transform = ''; });
-        b.addEventListener('click', ev => { ev.stopPropagation(); try { fn(); } catch (_) {} });
+        b.addEventListener('click', ev => { ev.stopPropagation(); try { masyaStartToyPlay(id); } catch (_) {} });
         bar.appendChild(b);
       }
+
+      const exitBtn = document.createElement('button');
+      exitBtn.type = 'button';
+      exitBtn.dataset.toyExit = '1';
+      exitBtn.textContent = '✕';
+      exitBtn.title = 'Вийти з гри (Esc)';
+      exitBtn.style.cssText = 'display:none;border:none;background:rgba(239,68,68,0.85);color:#fff;width:26px;height:26px;border-radius:50%;cursor:pointer;font-size:12px;font-weight:700;align-items:center;justify-content:center;padding:0;margin-left:2px;';
+      exitBtn.addEventListener('click', ev => {
+        ev.stopPropagation();
+        masyaStopToyPlay();
+        setMasyaMood(CONFIG.ECO_MODE ? 'eco' : 'idle', 0);
+      });
+      bar.appendChild(exitBtn);
 
       let saved = null;
       try {
@@ -12212,7 +12439,7 @@
         if (raw) saved = JSON.parse(raw);
       } catch (_) {}
       if (saved && Number.isFinite(saved.left) && Number.isFinite(saved.top)) {
-        bar.style.left = Math.max(4, Math.min(window.innerWidth - 260, saved.left)) + 'px';
+        bar.style.left = Math.max(4, Math.min(window.innerWidth - 310, saved.left)) + 'px';
         bar.style.top = Math.max(4, Math.min(window.innerHeight - 44, saved.top)) + 'px';
       } else {
         bar.style.left = '150px';
@@ -12229,7 +12456,7 @@
       grip.addEventListener('pointermove', e => {
         if (!dragging) return;
         bar.style.bottom = 'auto'; bar.style.right = 'auto';
-        bar.style.left = Math.max(4, Math.min(window.innerWidth - 260, e.clientX - ox)) + 'px';
+        bar.style.left = Math.max(4, Math.min(window.innerWidth - 310, e.clientX - ox)) + 'px';
         bar.style.top = Math.max(4, Math.min(window.innerHeight - 44, e.clientY - oy)) + 'px';
       });
       grip.addEventListener('pointerup', () => {
