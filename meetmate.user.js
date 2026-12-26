@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Masya (Meet/Zoom)
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      5.9.3
+// @version      5.9.4
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -3759,9 +3759,6 @@
         mkCompBtn('⚽ М’ячик', () => { try { setMasyaMood('ball', 0); } catch (_) {} }),
         mkCompBtn('🦋 Метелик', () => { try { setMasyaMood('fly', 0); } catch (_) {} }),
         mkCompBtn('🥱 Клює носом', () => { try { setMasyaMood('nod', 0); } catch (_) {} }),
-        mkCompBtn('🎀 Пір’ячко', () => { try { setMasyaMood('wand', 0); } catch (_) {} }),
-        mkCompBtn('🐭 Мишка', () => { try { setMasyaMood('mouse', 0); } catch (_) {} }),
-        mkCompBtn('🛏 Лежанка', () => { try { setMasyaMood('bed', 0); } catch (_) {} }),
         mkCompBtn('↺ Позиція', () => {
           try {
             if (typeof GM_setValue === 'function') GM_setValue(MASYA_POS_KEY, '');
@@ -3901,8 +3898,7 @@
       }
       framesDetails.append(framesSummary, framesList);
 
-      const compToysBarRow = makeSimpleSw('🧸 Плаваючий острівець іграшок', Boolean(curInitTheme.companionToysBar), v => { saveUiTheme({ companionToysBar: v }); try { applyMasyaToysBar(); } catch (_) {} });
-      const compIdentityCard = makeProCard('✏️ Ім’я та характер', compNameRow, compTempoRow, compToysBarRow, compTestRow);
+      const compIdentityCard = makeProCard('✏️ Ім’я та характер', compNameRow, compTempoRow, compTestRow);
       moveTo('masya', compStudioIntro, cardChip, compIdentityCard, compPackCard, framesDetails);
       moveTo('keys', hkDetails, cardHkOverlay);
 
@@ -4532,6 +4528,7 @@
       quickIsland.classList.toggle('open', STATE.quickIslandOpen);
       quickToggleBtn.classList.toggle('on', STATE.quickIslandOpen);
       syncQuickIslandButtons();
+      if (STATE.quickIslandOpen) try { masyaOnUserAction('island_open'); } catch (_) {}
     });
     quickCamBtn.addEventListener('click', () => {
       const btn = findCameraControlButton();
@@ -4554,6 +4551,7 @@
     quickChatBtn.addEventListener('click', async () => {
       const ok = await ensureMeetChatOpen();
       setStatus(ok ? 'Чат відкрито' : 'Кнопку чату не знайдено', ok ? 'active' : 'waiting');
+      if (ok) try { masyaOnUserAction('chat_open'); } catch (_) {}
     });
     quickSettingsBtn.addEventListener('click', () => {
       fAppName.input.value = CONFIG.APP_NAME || 'MeetMate';
@@ -4571,6 +4569,7 @@
       fAutoLeave.checked = Boolean(CONFIG.AUTO_LEAVE_AT_END);
       fPcMode.checked = Boolean(CONFIG.PC_MODE);
       settingsModal.classList.add('open');
+      try { masyaOnUserAction('settings_open'); } catch (_) {}
     });
     pairBtn.addEventListener('click', async () => {
       const base = fCloudUrl.input.value.trim().replace(/\/+$/, '');
@@ -7755,7 +7754,6 @@
     masyaCorner: 'bl',
     companionName: 'Мася',
     companionTempo: 'calm',
-    companionToysBar: false,
     chipPetEnabled: false,
     chipPetSize: 88,
     chipPetCorner: 'tl',
@@ -10584,7 +10582,7 @@
   function hideMeetMateInOuterZoomShell() {
     const host = document.getElementById('meet-ua-helper-host');
     if (host) host.style.display = 'none';
-    for (const id of ['meetmate-corner-img', 'meetmate-corner-anim', 'meetmate-chip-pet', 'meetmate-masya-pet', 'meetmate-masya-toys-bar', 'meetmate-masya-play-layer', 'meetmate-masya-toy-dot', 'meetmate-hotkeys-overlay']) {
+    for (const id of ['meetmate-corner-img', 'meetmate-corner-anim', 'meetmate-chip-pet', 'meetmate-masya-pet', 'meetmate-hotkeys-overlay']) {
       const el = document.getElementById(id);
       if (el) el.style.display = 'none';
     }
@@ -11872,24 +11870,16 @@
       // Calm = real cat rests peacefully sitting for 3–5 minutes!
       waitMs = (180000 + Math.random() * 120000) * _mult;
       const r = Math.random();
-      if (r < 0.16) next = 'loaf';
-      else if (r < 0.25) next = 'bed';
+      if (r < 0.20) next = 'loaf';
       else if (r < 0.33) next = 'bored';
-      else if (r < 0.41) next = 'wash';
-      else if (r < 0.48) next = 'look';
-      else if (r < 0.56) next = 'knead';
-      else if (r < 0.63) next = 'box';
-      else if (r < 0.68) next = 'scratch';
-      else if (r < 0.72) next = 'nod';
-      else if (r < 0.78) next = 'wand';
-      else if (r < 0.84) next = 'mouse';
-      else if (r < 0.88) next = 'fly';
-      else if (r < 0.92) next = 'ball';
-      else if (r < 0.94) next = 'tail';
-      else if (r < 0.96) next = 'milk';
-      else if (r < 0.975) next = 'laser';
-      else if (r < 0.99) next = 'walk';
-      else next = 'jump';
+      else if (r < 0.46) next = 'wash';
+      else if (r < 0.57) next = 'look';
+      else if (r < 0.68) next = 'knead';
+      else if (r < 0.78) next = 'box';
+      else if (r < 0.85) next = 'scratch';
+      else if (r < 0.91) next = 'nod';
+      else if (r < 0.95) next = 'walk';
+      else next = 'stretch';
     } else if (cur === 'bored') {
       waitMs = (120000 + Math.random() * 60000) * _mult;
       next = 'loaf';
@@ -12083,8 +12073,6 @@
     if (t.masyaEnabled === false) {
       masyaClearTimers();
       if (existing) existing.remove();
-      const _tb = document.getElementById('meetmate-masya-toys-bar');
-      if (_tb) _tb.remove();
       STATE._masyaImg = null;
       return;
     }
@@ -12140,14 +12128,7 @@
         if (!STATE._masyaDragging) return;
         STATE._masyaDragging = false;
         if (!moved) {
-          if (STATE._activeToy === 'bed') {
-            const seq = ['bed_1', 'bed_6', 'bed_2', 'bed_4', 'bed_7', 'bed_3', 'bed_8'];
-            STATE._bedStep = ((STATE._bedStep || 0) + 1) % seq.length;
-            const f = seq[STATE._bedStep];
-            masyaShowFrame(f, (f === 'bed_3' || f === 'bed_8') ? 'ms-sleep' : 'ms-purr');
-          } else {
-            setMasyaMood('purr', 3500);
-          }
+          setMasyaMood('purr', 3500);
         } else {
           const r = el.getBoundingClientRect();
           const data = JSON.stringify({ left: Math.round(r.left), top: Math.round(r.top) });
@@ -12166,315 +12147,57 @@
     el.style.height = size + 'px';
   }
 
-  const MASYA_TOYS_POS_KEY = 'meetmate_masya_toys_pos_v1';
-
-  function masyaStopToyPlay() {
-    STATE._activeToy = '';
-    STATE._bedStep = 0;
-    const layer = document.getElementById('meetmate-masya-play-layer');
-    if (layer) layer.remove();
-    const dot = document.getElementById('meetmate-masya-toy-dot');
-    if (dot) dot.remove();
-    if (STATE._masyaImg) STATE._masyaImg.style.transform = '';
-    const bar = document.getElementById('meetmate-masya-toys-bar');
-    if (bar) {
-      bar.querySelectorAll('button[data-toy]').forEach(btn => {
-        btn.style.outline = '';
-        btn.style.background = 'rgba(30,41,59,0.78)';
-      });
-      const exitBtn = bar.querySelector('button[data-toy-exit]');
-      if (exitBtn) exitBtn.style.display = 'none';
-    }
+  function masyaOnUserAction(action) {
+    try {
+      const t = loadUiTheme();
+      if (t.masyaEnabled === false || STATE._masyaDragging) return;
+      if (action === 'mic_on') setMasyaMood('alert', 3500);
+      else if (action === 'mic_off') setMasyaMood('nod', 3200);
+      else if (action === 'cam_on') setMasyaMood('wave', 3800);
+      else if (action === 'cam_off') setMasyaMood('wash', 4200);
+      else if (action === 'chat_open') setMasyaMood('look', 3600);
+      else if (action === 'settings_open') setMasyaMood('study', 4600);
+      else if (action === 'island_open') setMasyaMood('look', 2800);
+      else if (action === 'leave') setMasyaMood('bye', 4000);
+    } catch (_) {}
   }
 
-  function masyaMovePetTo(targetLeft, targetTop, durationMs = 420) {
-    const petEl = document.getElementById('meetmate-masya-pet');
-    if (!petEl) return;
-    const r = petEl.getBoundingClientRect();
-    const w = r.width || 124, h = r.height || 124;
-    const lx = Math.max(4, Math.min(window.innerWidth - w - 4, targetLeft));
-    const ty = Math.max(4, Math.min(window.innerHeight - h - 4, targetTop));
-    petEl.style.bottom = 'auto';
-    petEl.style.right = 'auto';
-    petEl.style.transition = `left ${durationMs}ms cubic-bezier(.22,1,.36,1), top ${durationMs}ms cubic-bezier(.22,1,.36,1)`;
-    petEl.style.left = Math.round(lx) + 'px';
-    petEl.style.top = Math.round(ty) + 'px';
-    setTimeout(() => { if (petEl) petEl.style.transition = ''; }, durationMs + 40);
-  }
-
-  function masyaReactToToyTap(toy, tx, ty) {
-    const petEl = document.getElementById('meetmate-masya-pet');
-    if (!petEl) return;
-    const r = petEl.getBoundingClientRect();
-    const cx = r.left + r.width / 2;
-    const cy = r.top + r.height / 2;
-    const dx = tx - cx;
-    const dy = ty - cy;
-    const dist = Math.hypot(dx, dy);
-
-    // Move floating toy target icon to where user tapped
-    let dot = document.getElementById('meetmate-masya-toy-dot');
-    if (!dot) {
-      dot = document.createElement('div');
-      dot.id = 'meetmate-masya-toy-dot';
-      dot.style.cssText = 'position:fixed;z-index:2147483639;pointer-events:none;font-size:26px;transform:translate(-50%,-50%);transition:left .18s ease-out,top .18s ease-out;filter:drop-shadow(0 2px 6px rgba(0,0,0,0.45));';
-      document.body.appendChild(dot);
-    }
-    if (toy === 'laser') {
-      dot.textContent = '';
-      dot.style.width = '14px';
-      dot.style.height = '14px';
-      dot.style.borderRadius = '50%';
-      dot.style.background = '#ff2a2a';
-      dot.style.boxShadow = '0 0 12px 4px rgba(255,42,42,0.85)';
-    } else {
-      dot.style.width = dot.style.height = dot.style.borderRadius = dot.style.background = dot.style.boxShadow = '';
-      dot.textContent = toy === 'wand' ? '🎀' : (toy === 'mouse' ? '🐭' : (toy === 'ball' ? '⚽' : ''));
-    }
-    dot.style.left = Math.round(tx) + 'px';
-    dot.style.top = Math.round(ty) + 'px';
-
-    // Flip sprite to face the tap (most right-facing sprites flip cleanly for left taps)
-    if (STATE._masyaImg) {
-      if (dx < -25) STATE._masyaImg.style.transform = 'scaleX(-1)';
-      else if (dx > 25) STATE._masyaImg.style.transform = '';
-    }
-
-    masyaClearTimers();
-
-    if (toy === 'wand') {
-      if (dist < 95) {
-        // Caught & hugging the ribbon!
-        const catchFrames = ['wand_4', 'wand_8', 'wand_7'];
-        const f = catchFrames[(STATE._toyCycle = ((STATE._toyCycle || 0) + 1) % catchFrames.length)];
-        masyaShowFrame(f, 'ms-purr');
-      } else if (dy < -75 && Math.abs(dx) < 150) {
-        // Reaching straight UP toward the ribbon!
-        const upF = (Math.random() < 0.5) ? 'wand_6' : 'wand_1';
-        masyaShowFrame(upF, 'ms-jump');
-      } else if (dy > 45 && dist > 120) {
-        // Low crouch ambush -> then pounce!
-        masyaShowFrame('wand_5', 'ms-alert');
-        STATE._masyaSeqTimer = setTimeout(() => {
-          masyaShowFrame('wand_3', 'ms-jump');
-          masyaMovePetTo(r.left + dx * 0.55, r.top + dy * 0.45, 420);
-        }, 420);
-      } else {
-        // Joyful leaping chase toward the side!
-        masyaShowFrame('wand_3', 'ms-jump');
-        masyaMovePetTo(r.left + dx * 0.62, r.top + dy * 0.52, 420);
-        STATE._masyaSeqTimer = setTimeout(() => {
-          masyaShowFrame(Math.abs(dy) < 60 ? 'wand_2' : 'wand_1', 'ms-breathe');
-        }, 520);
-      }
-    } else if (toy === 'mouse') {
-      if (dist < 95) {
-        const catchFrames = ['mouse_3', 'mouse_4', 'mouse_8'];
-        const f = catchFrames[(STATE._toyCycle = ((STATE._toyCycle || 0) + 1) % catchFrames.length)];
-        masyaShowFrame(f, f === 'mouse_8' ? 'ms-sleep' : 'ms-purr');
-      } else if (dy < -70) {
-        masyaShowFrame(Math.random() < 0.5 ? 'mouse_2' : 'mouse_6', 'ms-jump');
-      } else if (dist > 150) {
-        // Stalk crouch -> pounce across!
-        masyaShowFrame(Math.random() < 0.5 ? 'mouse_1' : 'mouse_5', 'ms-alert');
-        STATE._masyaSeqTimer = setTimeout(() => {
-          masyaShowFrame('mouse_7', 'ms-jump');
-          masyaMovePetTo(r.left + dx * 0.68, r.top + dy * 0.55, 400);
-        }, 380);
-      } else {
-        masyaShowFrame('mouse_7', 'ms-jump');
-        masyaMovePetTo(r.left + dx * 0.62, r.top + dy * 0.52, 380);
-      }
-    } else if (toy === 'ball') {
-      masyaShowFrame(dist < 100 ? 'ball_1' : 'ball_2', 'ms-jump');
-      masyaMovePetTo(r.left + dx * 0.72, r.top + dy * 0.58, 440);
-      STATE._masyaSeqTimer = setTimeout(() => { masyaShowFrame('ball_1', 'ms-breathe'); }, 480);
-    } else if (toy === 'laser') {
-      masyaShowFrame('laser', 'ms-alert');
-      if (dist > 90) {
-        masyaMovePetTo(r.left + dx * 0.78, r.top + dy * 0.65, 360);
-      }
-    }
-  }
-
-  function masyaStartToyPlay(toy) {
-    if (STATE._activeToy === toy) {
-      masyaStopToyPlay();
-      setMasyaMood(CONFIG.ECO_MODE ? 'eco' : 'idle', 0);
-      return;
-    }
-    masyaStopToyPlay();
-    STATE._activeToy = toy;
-
-    const bar = document.getElementById('meetmate-masya-toys-bar');
-    if (bar) {
-      bar.querySelectorAll('button[data-toy]').forEach(btn => {
-        const active = btn.dataset.toy === toy;
-        btn.style.outline = active ? '2px solid #f472b6' : '';
-        btn.style.background = active ? 'rgba(244,114,182,0.32)' : 'rgba(30,41,59,0.78)';
-      });
-      const exitBtn = bar.querySelector('button[data-toy-exit]');
-      if (exitBtn) exitBtn.style.display = 'flex';
-    }
-
-    if (toy === 'bed') {
-      // Cozy interactive bed: each tap cycles bed reactions
-      masyaClearTimers();
-      const seq = ['bed_1', 'bed_6', 'bed_2', 'bed_4', 'bed_7', 'bed_3', 'bed_8'];
-      STATE._bedStep = 0;
-      masyaShowFrame(seq[0], 'ms-purr');
-      // Don't block full screen for bed mode; tapping Masya herself cycles poses!
-      return;
-    }
-
-    if (toy === 'knead' || toy === 'box' || toy === 'milk' || toy === 'purr') {
-      setMasyaMood(toy, toy === 'purr' ? 6000 : 0);
-      masyaStopToyPlay();
-      return;
-    }
-
-    // Create interactive tap/play layer (only active while toy is picked!)
-    const layer = document.createElement('div');
-    layer.id = 'meetmate-masya-play-layer';
-    layer.style.cssText = 'position:fixed;inset:0;z-index:2147483635;cursor:crosshair;background:transparent;touch-action:none;';
-    layer.addEventListener('pointerdown', e => {
-      if (e.target.closest && e.target.closest('#meetmate-masya-toys-bar')) return;
-      e.preventDefault();
-      e.stopPropagation();
-      masyaReactToToyTap(toy, e.clientX, e.clientY);
-    });
-    // Also allow gentle drag/sweep for laser & wand!
-    let sweeping = false;
-    layer.addEventListener('pointerdown', () => { sweeping = true; });
-    layer.addEventListener('pointerup', () => { sweeping = false; });
-    layer.addEventListener('pointercancel', () => { sweeping = false; });
-    let lastSweep = 0;
-    layer.addEventListener('pointermove', e => {
-      if (!sweeping && toy !== 'laser') return;
-      const now = Date.now();
-      if (now - lastSweep < 140) return;
-      lastSweep = now;
-      masyaReactToToyTap(toy, e.clientX, e.clientY);
-    });
-    document.body.appendChild(layer);
-
-    // Show ready pose immediately
-    masyaClearTimers();
-    if (toy === 'wand') masyaShowFrame('wand_5', 'ms-alert');
-    else if (toy === 'mouse') masyaShowFrame('mouse_1', 'ms-alert');
-    else if (toy === 'ball') masyaShowFrame('ball_1', 'ms-breathe');
-    else if (toy === 'laser') masyaShowFrame('laser', 'ms-alert');
-  }
-
-  document.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && STATE._activeToy) {
-      masyaStopToyPlay();
-      setMasyaMood(CONFIG.ECO_MODE ? 'eco' : 'idle', 0);
-    }
-  });
-
-  function applyMasyaToysBar(t = loadUiTheme()) {
-    const existing = document.getElementById('meetmate-masya-toys-bar');
-    if (t.masyaEnabled === false || !t.companionToysBar) {
-      masyaStopToyPlay();
-      if (existing) existing.remove();
-      return;
-    }
-    if (isZoomOuterShellWithIframe && isZoomOuterShellWithIframe()) {
-      masyaStopToyPlay();
-      if (existing) existing.style.display = 'none';
-      return;
-    }
-    let bar = existing;
-    if (!bar) {
-      bar = document.createElement('div');
-      bar.id = 'meetmate-masya-toys-bar';
-      bar.style.cssText = 'position:fixed;z-index:2147483642;display:flex;align-items:center;gap:4px;padding:4px 7px;border-radius:999px;background:rgba(15,23,42,0.86);backdrop-filter:blur(8px);border:1px solid rgba(148,163,184,0.32);box-shadow:0 6px 20px rgba(0,0,0,0.4);user-select:none;touch-action:none;';
-      const grip = document.createElement('span');
-      grip.textContent = '⋮';
-      grip.title = 'Потягнути';
-      grip.style.cssText = 'cursor:grab;padding:0 3px;color:rgba(226,232,240,0.55);font-size:14px;line-height:1;';
-      bar.appendChild(grip);
-
-      const toys = [
-        ['wand', '🎀', 'Пір’ячко (тапай по екрану!)'],
-        ['mouse', '🐭', 'Мишка (тапай по екрану!)'],
-        ['ball', '⚽', 'М’ячик (кидай по екрану!)'],
-        ['laser', '🔴', 'Лазер (водь по екрану!)'],
-        ['bed', '🛏', 'Лежанка (тапай по Масі!)'],
-        ['milk', '🥛', 'Молочко'],
-        ['knead', '🍞', 'Плед'],
-        ['box', '📦', 'Коробка'],
-        ['purr', '💗', 'Погладити'],
-      ];
-      for (const [id, emo, title] of toys) {
-        const b = document.createElement('button');
-        b.type = 'button';
-        b.dataset.toy = id;
-        b.textContent = emo;
-        b.title = title;
-        b.style.cssText = 'border:none;background:rgba(30,41,59,0.78);color:#fff;width:30px;height:30px;border-radius:50%;cursor:pointer;font-size:15px;display:flex;align-items:center;justify-content:center;padding:0;transition:transform .12s,background .12s;';
-        b.addEventListener('pointerenter', () => { b.style.transform = 'scale(1.14)'; });
-        b.addEventListener('pointerleave', () => { b.style.transform = ''; });
-        b.addEventListener('click', ev => { ev.stopPropagation(); try { masyaStartToyPlay(id); } catch (_) {} });
-        bar.appendChild(b);
-      }
-
-      const exitBtn = document.createElement('button');
-      exitBtn.type = 'button';
-      exitBtn.dataset.toyExit = '1';
-      exitBtn.textContent = '✕';
-      exitBtn.title = 'Вийти з гри (Esc)';
-      exitBtn.style.cssText = 'display:none;border:none;background:rgba(239,68,68,0.85);color:#fff;width:26px;height:26px;border-radius:50%;cursor:pointer;font-size:12px;font-weight:700;align-items:center;justify-content:center;padding:0;margin-left:2px;';
-      exitBtn.addEventListener('click', ev => {
-        ev.stopPropagation();
-        masyaStopToyPlay();
-        setMasyaMood(CONFIG.ECO_MODE ? 'eco' : 'idle', 0);
-      });
-      bar.appendChild(exitBtn);
-
-      let saved = null;
+  function startMasyaActionWatcher() {
+    if (STATE._masyaActionTimer) return;
+    STATE._lastMicOn = null;
+    STATE._lastCamOn = null;
+    STATE._lastInCall = null;
+    STATE._masyaActionTimer = setInterval(() => {
       try {
-        const raw = (typeof GM_getValue === 'function') ? GM_getValue(MASYA_TOYS_POS_KEY, '') : localStorage.getItem(MASYA_TOYS_POS_KEY);
-        if (raw) saved = JSON.parse(raw);
+        const t = loadUiTheme();
+        if (t.masyaEnabled === false || CONFIG.ECO_MODE || STATE._masyaDragging) return;
+        const inCall = typeof isInActiveCall === 'function' ? isInActiveCall() : false;
+        if (STATE._lastInCall === true && !inCall) {
+          masyaOnUserAction('leave');
+        }
+        STATE._lastInCall = inCall;
+
+        const micBtn = typeof findMicControlButton === 'function' ? findMicControlButton() : null;
+        if (micBtn) {
+          const micOn = isControlButtonOn(micBtn, /(вимкнути|turn off|выключить|отключить|mute)/i);
+          if (STATE._lastMicOn !== null && micOn !== null && micOn !== STATE._lastMicOn) {
+            masyaOnUserAction(micOn ? 'mic_on' : 'mic_off');
+          }
+          if (micOn !== null) STATE._lastMicOn = micOn;
+        }
+        const camBtn = typeof findCameraControlButton === 'function' ? findCameraControlButton() : null;
+        if (camBtn) {
+          const camOn = isControlButtonOn(camBtn, /(вимкнути|turn off|выключить|отключить|остановить|зупинити|stop)/i);
+          if (STATE._lastCamOn !== null && camOn !== null && camOn !== STATE._lastCamOn) {
+            masyaOnUserAction(camOn ? 'cam_on' : 'cam_off');
+          }
+          if (camOn !== null) STATE._lastCamOn = camOn;
+        }
       } catch (_) {}
-      if (saved && Number.isFinite(saved.left) && Number.isFinite(saved.top)) {
-        bar.style.left = Math.max(4, Math.min(window.innerWidth - 310, saved.left)) + 'px';
-        bar.style.top = Math.max(4, Math.min(window.innerHeight - 44, saved.top)) + 'px';
-      } else {
-        bar.style.left = '150px';
-        bar.style.bottom = '18px';
-      }
-
-      let dragging = false, ox = 0, oy = 0;
-      grip.addEventListener('pointerdown', e => {
-        dragging = true;
-        const r = bar.getBoundingClientRect();
-        ox = e.clientX - r.left; oy = e.clientY - r.top;
-        grip.setPointerCapture(e.pointerId);
-      });
-      grip.addEventListener('pointermove', e => {
-        if (!dragging) return;
-        bar.style.bottom = 'auto'; bar.style.right = 'auto';
-        bar.style.left = Math.max(4, Math.min(window.innerWidth - 310, e.clientX - ox)) + 'px';
-        bar.style.top = Math.max(4, Math.min(window.innerHeight - 44, e.clientY - oy)) + 'px';
-      });
-      grip.addEventListener('pointerup', () => {
-        if (!dragging) return;
-        dragging = false;
-        const r = bar.getBoundingClientRect();
-        const data = JSON.stringify({ left: Math.round(r.left), top: Math.round(r.top) });
-        try { if (typeof GM_setValue === 'function') GM_setValue(MASYA_TOYS_POS_KEY, data); } catch (_) {}
-        try { localStorage.setItem(MASYA_TOYS_POS_KEY, data); } catch (_) {}
-      });
-
-      document.body.appendChild(bar);
-    } else {
-      bar.style.display = 'flex';
-    }
+    }, 1200);
   }
 
-  setTimeout(() => { try { applyMasyaPet(); applyMasyaToysBar(); } catch (_) {} }, 1400);
+  setTimeout(() => { try { applyMasyaPet(); startMasyaActionWatcher(); } catch (_) {} }, 1400);
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', init, { once: true });
