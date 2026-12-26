@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Masya (Meet/Zoom)
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      5.6.4
+// @version      5.6.5
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -1035,6 +1035,18 @@
       });
       try { localStorage.setItem(key, payload); } catch (_) {}
       try { if (typeof GM_setValue === 'function') GM_setValue(key, payload); } catch (_) {}
+      // Sync transcript to Cloudflare KV every 45s (or immediately on unload/leave!) so /summary works even after closing Meet!
+      if (isCloudMode() && CONFIG.CLOUD_TOKEN && (force || now - (STATE._lastCloudTxSyncAt || 0) >= 45000)) {
+        STATE._lastCloudTxSyncAt = now;
+        const _curL = (typeof getUpcomingLesson === 'function') ? getUpcomingLesson() : null;
+        const _subj = (_curL && _curL.subject) || '';
+        fetch(`${CONFIG.CLOUD_URL}/api/saveTranscript`, {
+          method: 'POST',
+          keepalive: true,
+          headers: { 'Content-Type': 'application/json', 'X-MeetMate-Token': CONFIG.CLOUD_TOKEN },
+          body: JSON.stringify({ lines: STATE.lessonTranscript.slice(-250), subject: _subj }),
+        }).catch(() => {});
+      }
     } catch (_) {}
   }
 
