@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Masya (Meet/Zoom)
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      5.6.3
+// @version      5.6.4
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -6334,33 +6334,37 @@
       return /(?:організатор зустрічі|ще немає повідомлень чату|учасників на зустрічі|вимкнути мікрофон користувача|дозволити учасникам надсилати|организатор встречи|пока нет сообщений в чате|участников на встрече|отключить микрофон пользователя)/i.test(txt);
     };
 
+    const isBannerNoise = el => {
+      const txt = normalizeText(el.innerText || el.textContent || '').toLocaleLowerCase('uk-UA');
+      return /(?:щоб вийти з повноекранного|to exit full screen|чтобы выйти из полноэкранного|проводится показ с аннотациями|ви показуєте екран|вы показываете экран)/i.test(txt);
+    };
     const labeledSelectors = [
       '[role="region"][aria-label*="caption" i]',
       '[role="region"][aria-label*="subtitle" i]',
       '[role="region"][aria-label*="субтитр" i]',
       '[role="region"][aria-label*="titulk" i]',
-      '[role="region"][aria-label*="перевед" i]',
       '[aria-label*="субтитр" i][role="region"]',
       '[aria-label*="субтитр" i]',
       '[aria-label*="titulk" i]',
       '[aria-label*="captions" i]',
       '[aria-label*="титр" i]',
-      '[aria-live="polite"][class]',
-      '[aria-live="assertive"][class]',
       '.a4cQT',
+      '[jsname="YSxPC"]',
       '.nMcdL',
       '.iOzk7',
-      '.TBMuR',
-      '[jsname="YSxPC"]'
+      '.TBMuR'
     ];
     for (const selector of labeledSelectors) {
-      const candidates = [...document.querySelectorAll(selector)];
-      const found = candidates.find(el => {
-        if (isHelperOrControlElement(el) || hasLeaveInside(el) || isSidePanel(el)) return false;
+      const candidates = [...document.querySelectorAll(selector)].filter(el => {
+        if (isHelperOrControlElement(el) || hasLeaveInside(el) || isSidePanel(el) || isBannerNoise(el)) return false;
         const rect = el.getBoundingClientRect();
-        return rect.width >= 100 && rect.height >= 20;
+        return rect.width >= 120 && rect.height >= 20;
       });
-      if (found) return found;
+      if (candidates.length) {
+        // Pick the container with the MOST live caption text (never an empty/tiny toast!)
+        candidates.sort((a, b) => ((b.innerText || '').length - (a.innerText || '').length));
+        return candidates[0];
+      }
     }
 
     const regions = [...document.querySelectorAll('[role="region"], [aria-live="polite"], [aria-live="assertive"], [jsname="tgaKEf"], [jsname="r4nke"]')];
@@ -8755,6 +8759,7 @@
   }
 
   async function runQuickHudSolveAll() {
+    try { const _r = findCaptionsRoot(); if (_r) readCaptionSnapshot(_r); } catch (_) {}
     const _trLines = (STATE.buffer.length ? STATE.buffer.slice(-20) : (STATE.lessonTranscript || []).slice(-20));
     const freshContext = _trLines.map(i => (typeof i === 'string' ? i : i.text) || '').filter(Boolean).join('\n').slice(-2600).trim();
     const frame = await Promise.resolve(capturePresentationFrame()).catch(() => null);
