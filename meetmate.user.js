@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Masya (Meet/Zoom)
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      5.6.2
+// @version      5.6.3
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -1886,14 +1886,14 @@
     quickNotesBtn.addEventListener('click', () => { try { toggleCheatSheet(); } catch (_) {} });
     quickExtrasRow.id = 'mm-quick-extras-row';
     quickExtrasRow.append(quickGameBtn, quickNotesBtn);
-    STATE.quickDragGrip = quickDragGrip;
-    STATE.quickCallBtns = [quickCamBtn, quickMicBtn, quickChatBtn, quickLeaveBtn];
-    STATE.quickFixedBtns = [quickSettingsBtn, quickExtrasRow];
-
     const quickDragGrip = document.createElement('div');
     quickDragGrip.textContent = '⠿ Пульт';
     quickDragGrip.style.cssText = 'font-size:10px;font-weight:700;color:#94a3b8;text-align:center;cursor:move;touch-action:none;user-select:none;padding:2px 0 4px;border-bottom:1px solid rgba(255,255,255,0.08);width:100%;';
     quickIsland.append(quickDragGrip, quickCamBtn, quickMicBtn, quickChatBtn, quickSettingsBtn, quickExtrasRow, quickLeaveBtn);
+    STATE.quickDragGrip = quickDragGrip;
+    STATE.quickCallBtns = [quickCamBtn, quickMicBtn, quickChatBtn, quickLeaveBtn];
+    STATE.quickFixedBtns = [quickSettingsBtn, quickExtrasRow];
+    applyIslandLayout();
     makeFloatingDraggable(quickIsland, quickDragGrip);
 
     const settingsModal = document.createElement('div');
