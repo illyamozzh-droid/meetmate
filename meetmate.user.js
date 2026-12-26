@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Masya (Meet/Zoom)
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      5.5.1
+// @version      5.5.3
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -440,6 +440,7 @@
         general: mmLang('⚡ Основне', '⚡ Основное'),
         look: mmLang('🎨 Вигляд', '🎨 Внешний вид'),
         chip: mmLang('🎮 Ігри', '🎮 Игры'),
+        join: mmLang('🚀 Вхід', '🚀 Вход'),
         masya: mmLang('🐾 Компаньйон', '🐾 Компаньон'),
         keys: mmLang('⌨ Клавіші', '⌨ Клавиши'),
         sched: mmLang('📅 Розклад', '📅 Расписание'),
@@ -704,6 +705,7 @@
     AUTO_JOIN: true,
     AUTO_MUTE_MIC_BEFORE_JOIN: true,
     AUTO_TURN_CAMERA_OFF_BEFORE_JOIN: true,
+    AUTO_OPEN_CHAT_ON_JOIN: false,
     PARTICIPANT_NAME: '',
 
     DROP_ACTION: 'notify',
@@ -761,6 +763,12 @@
       if (typeof saved.PARTICIPANT_NAME === 'string' && saved.PARTICIPANT_NAME.trim()) CONFIG.PARTICIPANT_NAME = saved.PARTICIPANT_NAME.trim();
       if (Array.isArray(saved.NAME_TRIGGERS) && saved.NAME_TRIGGERS.length) CONFIG.NAME_TRIGGERS = saved.NAME_TRIGGERS;
       if (typeof saved.AUTO_LEAVE_AT_END === 'boolean') CONFIG.AUTO_LEAVE_AT_END = saved.AUTO_LEAVE_AT_END;
+      if (typeof saved.AUTO_JOIN === 'boolean') CONFIG.AUTO_JOIN = saved.AUTO_JOIN;
+      if (typeof saved.AUTO_MUTE_MIC_BEFORE_JOIN === 'boolean') CONFIG.AUTO_MUTE_MIC_BEFORE_JOIN = saved.AUTO_MUTE_MIC_BEFORE_JOIN;
+      if (typeof saved.AUTO_TURN_CAMERA_OFF_BEFORE_JOIN === 'boolean') CONFIG.AUTO_TURN_CAMERA_OFF_BEFORE_JOIN = saved.AUTO_TURN_CAMERA_OFF_BEFORE_JOIN;
+      if (typeof saved.AUTO_ENABLE_CAPTIONS === 'boolean') CONFIG.AUTO_ENABLE_CAPTIONS = saved.AUTO_ENABLE_CAPTIONS;
+      if (typeof saved.AUTO_OPEN_CHAT_ON_JOIN === 'boolean') CONFIG.AUTO_OPEN_CHAT_ON_JOIN = saved.AUTO_OPEN_CHAT_ON_JOIN;
+      if (Number.isFinite(Number(saved.OPEN_BEFORE_MINUTES)) && Number(saved.OPEN_BEFORE_MINUTES) >= 0 && Number(saved.OPEN_BEFORE_MINUTES) <= 30) CONFIG.OPEN_BEFORE_MINUTES = Math.round(Number(saved.OPEN_BEFORE_MINUTES));
       if (typeof saved.PC_MODE === 'boolean') CONFIG.PC_MODE = saved.PC_MODE;
       if (typeof saved.ECO_MODE === 'boolean') CONFIG.ECO_MODE = saved.ECO_MODE;
       if (typeof saved.QUIET_OUTSIDE_LESSONS === 'boolean') CONFIG.QUIET_OUTSIDE_LESSONS = saved.QUIET_OUTSIDE_LESSONS;
@@ -3538,6 +3546,7 @@
 
       const tabDefs = [
         ['general', '⚡ Основне'],
+        ['join', '🚀 Вхід'],
         ['masya', '🐾 Компаньйон'],
         ['look', '🎨 Вигляд'],
         ['chip', '🎮 Ігри'],
@@ -3585,6 +3594,54 @@
       );
       moveTo('look', skinRow, cardStyle, cardLayout, thDetailsEl);
       moveTo('chip', extrasDetails, cardTrail);
+      // === Join Settings Tab (defaults match current live config!) ===
+      const joinLeadRow = document.createElement('div');
+      joinLeadRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;';
+      const joinLeadLbl = document.createElement('span');
+      joinLeadLbl.textContent = 'За скільки хвилин до уроку підключатись';
+      const joinLeadInp = document.createElement('input');
+      joinLeadInp.type = 'number'; joinLeadInp.min = '0'; joinLeadInp.max = '30'; joinLeadInp.step = '1';
+      joinLeadInp.value = String(Number.isFinite(Number(CONFIG.OPEN_BEFORE_MINUTES)) ? Number(CONFIG.OPEN_BEFORE_MINUTES) : 1);
+      joinLeadInp.style.cssText = 'width:68px;padding:5px 8px;border-radius:8px;border:1px solid rgba(148,163,184,0.3);background:rgba(15,23,42,0.85);color:#f1f5f9;font-size:12px;text-align:center;';
+      joinLeadInp.addEventListener('change', () => {
+        const v = Math.max(0, Math.min(30, Math.round(Number(joinLeadInp.value) || 0)));
+        joinLeadInp.value = String(v);
+        CONFIG.OPEN_BEFORE_MINUTES = v;
+        saveSettingsObject({ OPEN_BEFORE_MINUTES: v });
+      });
+      joinLeadRow.append(joinLeadLbl, joinLeadInp);
+
+      const capWarn = document.createElement('div');
+      capWarn.style.cssText = 'font-size:11px;line-height:1.38;padding:7px 9px;border-radius:8px;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.32);color:#fde68a;';
+      capWarn.textContent = '⚠️ На Android без субтитрів розпізнавання голосу й тригери не працюватимуть (у мобільному браузері немає захоплення звуку вкладки).';
+
+      const joinCard = makeProCard(
+        '🚀 Автопідключення до уроку',
+        makeSimpleSw('Автоматично входити на урок (Auto-Join)', CONFIG.AUTO_JOIN !== false, v => {
+          CONFIG.AUTO_JOIN = v; saveSettingsObject({ AUTO_JOIN: v });
+        }),
+        joinLeadRow
+      );
+      const joinMediaCard = makeProCard(
+        '🎛 Дії одразу при вході',
+        makeSimpleSw('Вимикати мікрофон при вході', CONFIG.AUTO_MUTE_MIC_BEFORE_JOIN !== false, v => {
+          CONFIG.AUTO_MUTE_MIC_BEFORE_JOIN = v; saveSettingsObject({ AUTO_MUTE_MIC_BEFORE_JOIN: v });
+        }),
+        makeSimpleSw('Вимикати камеру при вході', CONFIG.AUTO_TURN_CAMERA_OFF_BEFORE_JOIN !== false, v => {
+          CONFIG.AUTO_TURN_CAMERA_OFF_BEFORE_JOIN = v; saveSettingsObject({ AUTO_TURN_CAMERA_OFF_BEFORE_JOIN: v });
+        }),
+        makeSimpleSw('Автоматично вмикати субтитри', CONFIG.AUTO_ENABLE_CAPTIONS !== false, v => {
+          CONFIG.AUTO_ENABLE_CAPTIONS = v;
+          if (!v) STATE.captionsConfirmedOn = false;
+          saveSettingsObject({ AUTO_ENABLE_CAPTIONS: v });
+        }),
+        capWarn,
+        makeSimpleSw('Відкривати чат одразу при вході', Boolean(CONFIG.AUTO_OPEN_CHAT_ON_JOIN), v => {
+          CONFIG.AUTO_OPEN_CHAT_ON_JOIN = v; saveSettingsObject({ AUTO_OPEN_CHAT_ON_JOIN: v });
+        })
+      );
+      moveTo('join', joinCard, joinMediaCard);
+
       const compStudioIntro = document.createElement('div');
       compStudioIntro.style.cssText = 'font-size:11.5px;opacity:.84;line-height:1.4;padding:8px 10px;border-radius:10px;background:rgba(56,189,248,0.08);border:1px solid rgba(56,189,248,0.22);color:#e0f2fe;';
       compStudioIntro.textContent = '🐾 Персональний живий компаньйон у кутку екрана. Можна залишити стандартний пак, перейменувати, завантажити свій пак (.json / посилання) або замінити будь-який кадр окремо.';
@@ -9107,8 +9164,13 @@
     }
 
     const now = NOW();
-    const waitMs = target ? Math.max(2500, CONFIG.CAPTIONS_CHECK_INTERVAL_SEC * 1000) : 1200;
+    // Give Meet/Zoom 3s after entering the call to mount the real CC button state (prevents double-toggle!)
+    if (!STATE._callEnteredForCapAt) STATE._callEnteredForCapAt = now;
+    if (now - STATE._callEnteredForCapAt < 3000) return;
+    // Wait longer after clicking CC or pressing hotkey 'c' so captions have time to appear
+    const waitMs = target ? Math.max(6000, CONFIG.CAPTIONS_CHECK_INTERVAL_SEC * 1000) : 6000;
     if (now - STATE.lastCaptionsAttemptAt < waitMs) return;
+    if (STATE._captionHotkeySent && !target) return;
     STATE.lastCaptionsAttemptAt = now;
     STATE.captionsAttemptCount = (STATE.captionsAttemptCount || 0) + 1;
 
@@ -9156,9 +9218,11 @@
         return;
       }
 
-      if (document.activeElement && !/INPUT|TEXTAREA/.test(document.activeElement.tagName)) {
+      if (!STATE._captionHotkeySent && !IS_ZOOM && document.activeElement && !/INPUT|TEXTAREA/.test(document.activeElement.tagName)) {
+        STATE._captionHotkeySent = true;
         document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', code: 'KeyC', keyCode: 67, which: 67, bubbles: true }));
         document.body.dispatchEvent(new KeyboardEvent('keyup', { key: 'c', code: 'KeyC', keyCode: 67, which: 67, bubbles: true }));
+        setStatus('Субтитри: надіслав клавішу C…', 'waiting');
       }
     } finally {
       STATE.captionsEnableBusy = false;
@@ -10310,6 +10374,15 @@
     }
 
     maybeEnableCaptions();
+    if (CONFIG.AUTO_OPEN_CHAT_ON_JOIN && !STATE._postJoinChatOpened) {
+      STATE._postJoinChatOpened = true;
+      setTimeout(() => {
+        try {
+          const cb = findChatButton();
+          if (cb) cb.click();
+        } catch (_) {}
+      }, 2600);
+    }
     runSelfCheckIfNeeded();
     saveTranscriptBackup(false);
     void maybeSendSundayWeeklyDigest();
