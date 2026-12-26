@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Masya (Meet/Zoom)
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      5.9.4
+// @version      5.9.6
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -1033,8 +1033,8 @@
         lines: STATE.lessonTranscript.slice(-400),
         buffer: (STATE.buffer || []).slice(-30),
       });
-      try { localStorage.setItem(key, payload); } catch (_) {}
-      try { if (typeof GM_setValue === 'function') GM_setValue(key, payload); } catch (_) {}
+      try { localStorage.setItem(key, payload); } catch (e) { console.warn('[MeetMate] backup localStorage.setItem:', e?.message || e); }
+      try { if (typeof GM_setValue === 'function') GM_setValue(key, payload); } catch (e) { console.warn('[MeetMate] backup GM_setValue:', e?.message || e); }
       // Sync transcript to Cloudflare KV every 45s (or immediately on unload/leave!) so /summary works even after closing Meet!
       if (isCloudMode() && CONFIG.CLOUD_TOKEN && (force || now - (STATE._lastCloudTxSyncAt || 0) >= 45000)) {
         STATE._lastCloudTxSyncAt = now;
@@ -4921,7 +4921,8 @@
       if (!isHtml && rawTxt) {
         try {
           data = JSON.parse(rawTxt);
-        } catch (_) {
+        } catch (parseErr) {
+          console.warn('[MeetMate] cloudPost JSON parse failed:', parseErr?.message || parseErr, rawTxt.slice(0, 120));
           data = { _parseError: true };
         }
       }
@@ -7237,7 +7238,8 @@
       rec(Boolean(findMicControlButton()), '2. Кнопка мікрофона', findMicControlButton() ? 'знайдено' : 'немає', !inCall);
       rec(Boolean(findCameraControlButton()), '3. Кнопка камери', findCameraControlButton() ? 'знайдено' : 'немає', !inCall);
       rec(Boolean(findCaptionsButton()), '4. Кнопка субтитрів', findCaptionsButton() ? 'знайдено' : 'немає', !inCall);
-      rec(Boolean(STATE.captionsRoot), '5. Контейнер субтитрів', STATE.captionsRoot ? 'підключено' : 'очікує першу фразу', !inCall);
+      const _capRootNow = STATE.captionsRoot || (typeof findCaptionsRoot === 'function' ? findCaptionsRoot() : null);
+      rec(Boolean(_capRootNow), '5. Контейнер субтитрів', _capRootNow ? 'підключено' : 'очікує першу фразу', !inCall);
 
       try {
         showQuickHud({ sourceLabel: 'Самотест', fastText: '✅ HUD працює (без innerHTML)', detailText: '' });
@@ -7250,7 +7252,7 @@
 
       const m1 = getMatches('Ілля відповідай');
       const m2 = getMatches('можерин ти тут');
-      const m3 = getMatches('ля відповідай');
+      const m3 = getMatches('илья відповідай');
       const fp1 = getMatches('це завдання для всіх');
       const fp2 = getMatches('може це буде завтра');
       const fp3 = getMatches('співаємо ноту ля разом');
@@ -11649,7 +11651,8 @@
 
     discoverMeetElements();
 
-    window.setInterval(() => {
+    if (STATE._discoverTimer) clearInterval(STATE._discoverTimer);
+    STATE._discoverTimer = window.setInterval(() => {
       if (STATE.captionsRoot && !STATE.captionsRoot.isConnected) {
         STATE.captionsRoot = null;
         if (STATE.captionsObserver) STATE.captionsObserver.disconnect();
