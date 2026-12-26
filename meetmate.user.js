@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Masya (Meet/Zoom)
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      5.5.5
+// @version      5.6.2
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -183,18 +183,19 @@
     ['hud', 'HUD'],
     ['eco', '⚡ Еко'],
     ['sim', '🧪 Тест виклику'],
-    ['clear', 'Очистити']
+    ['clear', 'Очистити'],
+    ['settings', '⚙️ Налаштування']
   ];
 
   const ISLAND_PRESETS = {
     '1': {
       mic: 'main', cam: 'main', leave: 'main', chat: 'main', summary: 'main', hud: 'main',
-      quick: 'more', tg: 'more', ai: 'more', sim: 'more', eco: 'more', clear: 'more'
+      quick: 'more', tg: 'more', ai: 'more', sim: 'more', eco: 'more', clear: 'more', settings: 'more'
     },
     '2': {
       mic: 'hide', cam: 'hide', leave: 'hide', chat: 'hide',
       tg: 'main', ai: 'main', summary: 'main', quick: 'main',
-      hud: 'main', eco: 'main', sim: 'main', clear: 'main'
+      hud: 'main', eco: 'main', sim: 'main', clear: 'main', settings: 'hide'
     }
   };
 
@@ -227,8 +228,8 @@
     const cfg = loadIslandLayout();
     const layout = cfg.mode === '3' ? cfg.custom : (ISLAND_PRESETS[cfg.mode] || ISLAND_PRESETS['1']);
     const order = cfg.mode === '1'
-      ? ['mic', 'cam', 'leave', 'chat', 'summary', 'hud', 'quick', 'tg', 'ai', 'eco', 'sim', 'clear']
-      : ['tg', 'ai', 'summary', 'quick', 'hud', 'eco', 'sim', 'clear', 'mic', 'cam', 'leave', 'chat'];
+      ? ['mic', 'cam', 'leave', 'chat', 'summary', 'hud', 'settings', 'quick', 'tg', 'ai', 'eco', 'sim', 'clear']
+      : ['tg', 'ai', 'summary', 'quick', 'hud', 'eco', 'sim', 'clear', 'settings', 'mic', 'cam', 'leave', 'chat'];
     const mainNodes = [];
     const moreNodes = [];
     const quickNodes = [];
@@ -253,31 +254,38 @@
     // Populate floating Пульт cleanly without duplicating island buttons!
     const qi = STATE.quickIslandEl;
     if (qi) {
+      const grip = STATE.quickDragGrip;
       const fixed = (STATE.quickFixedBtns || []).filter(Boolean);
       const calls = (STATE.quickCallBtns || []).filter(Boolean);
+      const head = grip ? [grip] : [];
       if (cfg.mode === '3') {
-        // In custom Mode 3: only show what the user actually put into "У «Пульт»"
-        // If empty, hide both the Пульт button and the floating Пульт card!
         if (quickNodes.length > 0) {
           if (map.quick && !mainNodes.includes(map.quick) && !moreNodes.includes(map.quick)) {
             map.quick.style.display = '';
-            mainNodes.push(map.quick);
+            mainNodes.unshift(map.quick);
           }
           calls.forEach(c => { c.style.display = 'none'; });
-          qi.replaceChildren(...quickNodes);
+          fixed.forEach(f => { f.style.display = ''; });
+          qi.replaceChildren(...head, ...quickNodes);
         } else {
           if (map.quick) map.quick.style.display = 'none';
           qi.classList.remove('open');
-          qi.replaceChildren(...fixed);
+          qi.replaceChildren(...head, ...fixed);
         }
       } else if (cfg.mode === '1') {
-        // Mode 1 already has mic/cam/leave/chat on the island — hide duplicates inside Пульт!
+        // Mode 1 already has mic/cam/leave/chat on island -> Пульт holds Налаштування + Ігри/Шпора (no dupes!)
+        if (map.quick && !mainNodes.includes(map.quick)) {
+          map.quick.style.display = '';
+          mainNodes.unshift(map.quick);
+        }
         calls.forEach(c => { c.style.display = 'none'; });
-        qi.replaceChildren(...fixed);
+        fixed.forEach(f => { f.style.display = ''; });
+        qi.replaceChildren(...head, ...fixed);
       } else {
-        // Mode 2 hides call buttons on the island — show full call controls inside Пульт
+        // Mode 2 hides call buttons on island -> full call controls inside Пульт
         calls.forEach(c => { c.style.display = ''; });
-        qi.replaceChildren(...calls, ...fixed);
+        fixed.forEach(f => { f.style.display = ''; });
+        qi.replaceChildren(...head, ...calls, ...fixed);
       }
     }
 
@@ -1013,36 +1021,68 @@
   }
 
   function saveTranscriptBackup(force = false) {
-    if (!isInActiveCall() || !STATE.lessonTranscript.length) return;
+    if (!STATE.lessonTranscript.length) return;
+    if (!force && !isInActiveCall()) return;
     const now = NOW();
-    if (!force && now - STATE.lastBackupAt < 15000) return;
+    if (!force && now - (STATE.lastBackupAt || 0) < 10000) return;
     STATE.lastBackupAt = now;
     try {
       const key = getCallBackupKey();
-      localStorage.setItem(key, JSON.stringify({
+      const payload = JSON.stringify({
         ts: now,
-        lines: STATE.lessonTranscript.slice(-400)
-      }));
+        lines: STATE.lessonTranscript.slice(-400),
+        buffer: (STATE.buffer || []).slice(-30),
+      });
+      try { localStorage.setItem(key, payload); } catch (_) {}
+      try { if (typeof GM_setValue === 'function') GM_setValue(key, payload); } catch (_) {}
     } catch (_) {}
   }
 
   function restoreTranscriptBackupIfAny() {
-    if (STATE.lessonTranscript.length) return;
+    if (STATE._backupRestoredForPage) return;
     try {
-      const raw = localStorage.getItem(getCallBackupKey());
+      const key = getCallBackupKey();
+      let raw = '';
+      try { if (typeof GM_getValue === 'function') raw = GM_getValue(key, '') || ''; } catch (_) {}
+      if (!raw) {
+        try { raw = localStorage.getItem(key) || ''; } catch (_) {}
+      }
       if (!raw) return;
       const parsed = JSON.parse(raw);
-      if (parsed && Array.isArray(parsed.lines) && parsed.lines.length && (NOW() - (parsed.ts || 0) < 90 * 60 * 1000)) {
-        STATE.lessonTranscript = parsed.lines.slice(-400);
-        pushDiagLog(`Відновлено ${STATE.lessonTranscript.length} рядків із бекапу`);
-        setStatus(`Відновлено транскрипт (${STATE.lessonTranscript.length} ряд.)`, 'active');
+      if (!parsed || !Array.isArray(parsed.lines) || !parsed.lines.length) return;
+      if (NOW() - Number(parsed.ts || 0) >= 180 * 60 * 1000) return;
+      STATE._backupRestoredForPage = true;
+      // MERGE saved lines before any new lines captured during reload (never abort just because 1 line arrived first!)
+      const existing = Array.isArray(STATE.lessonTranscript) ? STATE.lessonTranscript : [];
+      const seen = new Set(parsed.lines.map(x => String(x || '').trim()));
+      const tail = existing.filter(x => !seen.has(String(x || '').trim()));
+      STATE.lessonTranscript = [...parsed.lines, ...tail].slice(-400);
+      // Also restore recent STATE.buffer so HUD & /last & /ask work immediately after reload!
+      if (Array.isArray(parsed.buffer) && parsed.buffer.length && (!STATE.buffer || STATE.buffer.length < 3)) {
+        const bSeen = new Set((STATE.buffer || []).map(i => String((i && i.text) || '').trim()));
+        const restoredBuf = parsed.buffer.filter(i => i && i.text && !bSeen.has(String(i.text).trim()));
+        STATE.buffer = [...restoredBuf, ...(STATE.buffer || [])].slice(-30);
       }
+      pushDiagLog(`Відновлено ${STATE.lessonTranscript.length} рядків із бекапу`);
+      setStatus(`♻️ Відновлено транскрипт (${STATE.lessonTranscript.length} ряд.)`, 'active');
     } catch (_) {}
   }
 
   function clearTranscriptBackup() {
-    try { localStorage.removeItem(getCallBackupKey()); } catch (_) {}
+    const key = getCallBackupKey();
+    STATE._backupRestoredForPage = false;
+    try { localStorage.removeItem(key); } catch (_) {}
+    try { if (typeof GM_setValue === 'function') GM_setValue(key, ''); } catch (_) {}
   }
+
+  // Flush transcript immediately on refresh / tab close / background switch!
+  try {
+    window.addEventListener('pagehide', () => saveTranscriptBackup(true));
+    window.addEventListener('beforeunload', () => saveTranscriptBackup(true));
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') saveTranscriptBackup(true);
+    });
+  } catch (_) {}
 
   function isSimilarTriggerLine(prevLine, nextLine) {
     const a = normalizeText(prevLine).toLocaleLowerCase('uk-UA');
@@ -1782,10 +1822,17 @@
     STATE.islandMainRow = buttons;
     STATE.islandMoreBtn = islandMoreBtn;
     STATE.islandMoreRow = islandMoreRow;
+    const islandSettingsBtn = document.createElement('button');
+    islandSettingsBtn.id = 'mm-island-settings';
+    islandSettingsBtn.textContent = '⚙️ Налаштування';
+    islandSettingsBtn.addEventListener('click', () => {
+      try { if (typeof settingsModal !== 'undefined' && settingsModal) settingsModal.classList.add('open'); } catch (_) {}
+      try { if (typeof quickSettingsBtn !== 'undefined' && quickSettingsBtn) quickSettingsBtn.click(); } catch (_) {}
+    });
     STATE.islandBtnMap = {
       mic: islandMicBtn, cam: islandCamBtn, leave: islandLeaveBtn, chat: islandChatBtn,
       tg: tgBtn, ai: aiBtn, summary: summaryBtn, quick: quickToggleBtn,
-      hud: hudBtn, eco: ecoBtn, sim: simTestBtn, clear: clearBtn
+      hud: hudBtn, eco: ecoBtn, sim: simTestBtn, clear: clearBtn, settings: islandSettingsBtn
     };
     applyIslandLayout();
     setTimeout(() => applyEcoMode(CONFIG.ECO_MODE), 100);
@@ -1839,6 +1886,7 @@
     quickNotesBtn.addEventListener('click', () => { try { toggleCheatSheet(); } catch (_) {} });
     quickExtrasRow.id = 'mm-quick-extras-row';
     quickExtrasRow.append(quickGameBtn, quickNotesBtn);
+    STATE.quickDragGrip = quickDragGrip;
     STATE.quickCallBtns = [quickCamBtn, quickMicBtn, quickChatBtn, quickLeaveBtn];
     STATE.quickFixedBtns = [quickSettingsBtn, quickExtrasRow];
 
@@ -7036,11 +7084,11 @@
 
     const fastBox = document.createElement('div');
     fastBox.id = 'mm-hud-fast';
-    fastBox.style.cssText = 'font-size:14.5px;font-weight:600;color:#ffffff;background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.12);border-radius:10px;padding:8px 10px;white-space:pre-wrap;';
+    fastBox.style.cssText = 'font-size:14px;font-weight:600;color:#ffffff;background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.12);border-radius:10px;padding:8px 10px;white-space:pre-wrap;line-height:1.38;max-height:145px;overflow-y:auto;-webkit-overflow-scrolling:touch;';
 
     const detailBox = document.createElement('div');
     detailBox.id = 'mm-hud-detail';
-    detailBox.style.cssText = 'margin-top:7px;font-size:12.5px;color:#e2e8f0;white-space:pre-wrap;display:none;';
+    detailBox.style.cssText = 'margin-top:7px;font-size:12.5px;color:#e2e8f0;white-space:pre-wrap;line-height:1.45;max-height:220px;overflow-y:auto;-webkit-overflow-scrolling:touch;padding-right:4px;border-top:1px solid rgba(255,255,255,0.1);padding-top:6px;display:none;';
 
     const footer = document.createElement('div');
     footer.style.cssText = 'display:flex;gap:6px;margin-top:9px;';
@@ -7055,9 +7103,22 @@
     nextBtn.id = 'mm-hud-next';
     nextBtn.type = 'button';
     nextBtn.style.cssText = 'flex:1;border:1px solid rgba(74,222,128,0.45);background:rgba(22,163,74,0.55);color:#fff;border-radius:8px;padding:6px 8px;font-size:12px;font-weight:600;cursor:pointer;';
-    nextBtn.textContent = '➡️ Виріши далі';
+    nextBtn.textContent = '➡️ Далі';
 
-    footer.append(explainBtn, nextBtn);
+    const allBtn = document.createElement('button');
+    allBtn.id = 'mm-hud-all';
+    allBtn.type = 'button';
+    allBtn.style.cssText = 'flex:1;border:1px solid rgba(192,132,252,0.5);background:rgba(126,34,206,0.55);color:#fff;border-radius:8px;padding:6px 8px;font-size:12px;font-weight:600;cursor:pointer;';
+    allBtn.textContent = '📋 Все';
+
+    const resetBtn = document.createElement('button');
+    resetBtn.id = 'mm-hud-reset';
+    resetBtn.type = 'button';
+    resetBtn.title = 'Скинути лічильник завдань на цьому слайді';
+    resetBtn.style.cssText = 'flex:0 0 auto;border:1px solid rgba(148,163,184,0.35);background:rgba(51,65,85,0.65);color:#e2e8f0;border-radius:8px;padding:6px 9px;font-size:12px;font-weight:700;cursor:pointer;';
+    resetBtn.textContent = '↺';
+
+    footer.append(explainBtn, nextBtn, allBtn, resetBtn);
     hud.append(header, fastBox, detailBox, footer);
     makeDraggable(hud, header, 'hudPos');
 
@@ -7080,6 +7141,15 @@
     });
     hud.querySelector('#mm-hud-next').addEventListener('click', () => {
       runQuickHudSolveNext();
+    });
+    hud.querySelector('#mm-hud-all').addEventListener('click', () => {
+      runQuickHudSolveAll();
+    });
+    hud.querySelector('#mm-hud-reset').addEventListener('click', () => {
+      STATE._hudSolvedHistory = [];
+      STATE._hudLastVisualGrid = null;
+      STATE._hudLastSolveAt = 0;
+      showQuickHud({ sourceLabel: '↺ Лічильник скинуто', fastText: 'Готовий почати з першого пункту.' });
     });
 
     return hud;
@@ -8646,7 +8716,8 @@
   }
 
   async function runQuickHudExplain() {
-    const freshContext = STATE.buffer.slice(-8).map(i => i.text).join('\n').slice(-CONFIG.MAX_CONTEXT_CHARS).trim();
+    const _trLines = (STATE.buffer.length ? STATE.buffer.slice(-16) : (STATE.lessonTranscript || []).slice(-16));
+    const freshContext = _trLines.map(i => (typeof i === 'string' ? i : i.text) || '').filter(Boolean).join('\n').slice(-Math.max(CONFIG.MAX_CONTEXT_CHARS || 1200, 1800)).trim();
     const frame = await Promise.resolve(capturePresentationFrame()).catch(() => null);
     if (!frame && !freshContext) {
       showQuickHud({
@@ -8683,6 +8754,67 @@
     }
   }
 
+  async function runQuickHudSolveAll() {
+    const _trLines = (STATE.buffer.length ? STATE.buffer.slice(-20) : (STATE.lessonTranscript || []).slice(-20));
+    const freshContext = _trLines.map(i => (typeof i === 'string' ? i : i.text) || '').filter(Boolean).join('\n').slice(-2600).trim();
+    const frame = await Promise.resolve(capturePresentationFrame()).catch(() => null);
+    if (!frame && !freshContext) {
+      showQuickHud({
+        sourceLabel: `Немає даних (${STATE._lastCaptureErr || 'порожньо'})`,
+        fastText: 'Не бачу ані трансляції екрана, ані субтитрів.',
+        detailText: ''
+      });
+      return;
+    }
+    showQuickHud({
+      sourceLabel: frame
+        ? `📋 Вирішую все (${frame.kind} ${frame.width}×${frame.height}${freshContext ? ' + субтитри' : ''})`
+        : '📋 Вирішую все (субтитри)',
+      fastText: '⏳ Збираю відповіді на всі завдання…',
+      detailText: ''
+    });
+    const hud = ensureQuickHud();
+    const detailEl = hud.querySelector('#mm-hud-detail');
+    if (detailEl) { detailEl.textContent = ''; detailEl.style.display = 'none'; }
+
+    const prompt = [
+      'УВАЖНО проаналізуй РАЗОМ скріншот екрана І останні субтитри (якщо це аудіювання / порожня таблиця — ОБОВ’ЯЗКОВО бери відповіді із субтитрів!).',
+      'Дай відповіді на ВСІ видимі завдання, пропуски (1), (2), (3)... або рядки таблиці.',
+      'Формат (СТРОГО, БЕЗ LaTeX, лише символи Unicode):',
+      'ВІДПОВІДІ:',
+      '1. ...',
+      '2. ...',
+      'ПОЯСНЕННЯ:',
+      '1. коротке пояснення',
+      '2. коротке пояснення',
+      freshContext ? `Останні субтитри:\n${freshContext}` : ''
+    ].filter(Boolean).join('\n\n');
+
+    const reply = await askGemini(prompt, frame, {
+      thinkingLevel: 'low',
+      maxOutputTokens: 900,
+      timeout: 28000,
+      systemInstruction: 'Ти уважний репетитор. Використовуй одночасно і зображення, і субтитри. БЕЗ Markdown і БЕЗ LaTeX.'
+    });
+
+    if (!reply) {
+      showQuickHud({ fastText: 'Не вдалося вирішити все — спробуй ще раз.' });
+      return;
+    }
+
+    const cleaned = cleanReadableText(reply);
+    const ansMatch = cleaned.match(/ВІДПОВІДІ\s*:\s*([\s\S]*?)(?=ПОЯСНЕННЯ\s*:|$)/i);
+    const expMatch = cleaned.match(/ПОЯСНЕННЯ\s*:\s*([\s\S]*)$/i);
+    const fastTxt = (ansMatch ? ansMatch[1].trim() : cleaned.slice(0, 500));
+    const detTxt = (expMatch ? expMatch[1].trim() : '');
+    STATE._hudSolvedHistory = []; STATE._hudLastVisualGrid = null; STATE._hudLastSolveAt = 0;
+    showQuickHud({
+      sourceLabel: frame ? `📋 Усі відповіді (${frame.kind}${freshContext ? ' + субтитри' : ''})` : '📋 Усі відповіді (субтитри)',
+      fastText: fastTxt,
+      detailText: detTxt
+    });
+  }
+
   async function runQuickHudSolveNext() {
     const freshContext = STATE.buffer.slice(-8).map(i => i.text).join('\n').slice(-CONFIG.MAX_CONTEXT_CHARS).trim();
     const frame = await Promise.resolve(capturePresentationFrame()).catch(() => null);
@@ -8694,19 +8826,47 @@
       });
       return;
     }
-    // Track already-solved gaps/tasks on the SAME slide so "Виріши далі" always moves to the NEXT one!
-    const rawData = frame && frame.dataUrl ? String(frame.dataUrl) : '';
-    const slideSig = frame
-      ? `${frame.width}x${frame.height}:${rawData.length}:${rawData.slice(64, 128)}:${rawData.slice(-64)}`
-      : `txt:${freshContext.slice(0, 120)}`;
-    if (STATE._hudLastSlideSig !== slideSig) {
-      STATE._hudLastSlideSig = slideSig;
+    // Real visual change detection (8x8 brightness grid hash) + 2-min TTL so stale answers NEVER stick on a new task!
+    let visualGrid = null;
+    if (frame && frame.dataUrl) {
+      try {
+        const tmpImg = new Image();
+        await new Promise((res, rej) => {
+          tmpImg.onload = res; tmpImg.onerror = rej;
+          tmpImg.src = frame.dataUrl;
+        });
+        const cv = document.createElement('canvas');
+        cv.width = 8; cv.height = 8;
+        const ctx = cv.getContext('2d');
+        ctx.drawImage(tmpImg, 0, 0, 8, 8);
+        const px = ctx.getImageData(0, 0, 8, 8).data;
+        visualGrid = [];
+        for (let i = 0; i < px.length; i += 4) {
+          visualGrid.push(Math.round(px[i] * 0.299 + px[i+1] * 0.587 + px[i+2] * 0.114));
+        }
+      } catch (_) {}
+    }
+    let slideChanged = false;
+    if (!STATE._hudLastSolveAt || (NOW() - STATE._hudLastSolveAt > 120000)) {
+      slideChanged = true;
+    } else if (visualGrid && Array.isArray(STATE._hudLastVisualGrid) && STATE._hudLastVisualGrid.length === 64) {
+      let diff = 0;
+      for (let i = 0; i < 64; i++) diff += Math.abs(visualGrid[i] - STATE._hudLastVisualGrid[i]);
+      if (diff / 64 > 7) slideChanged = true; // slide scrolled, new task, or new page!
+    } else if (!visualGrid && STATE._hudLastTxtSig !== freshContext.slice(0, 120)) {
+      slideChanged = true;
+    }
+    if (slideChanged) {
       STATE._hudSolvedHistory = [];
     }
+    STATE._hudLastSolveAt = NOW();
+    STATE._hudLastVisualGrid = visualGrid;
+    STATE._hudLastTxtSig = freshContext.slice(0, 120);
+
     const prevSolved = Array.isArray(STATE._hudSolvedHistory) ? STATE._hudSolvedHistory : [];
     const stepNo = prevSolved.length + 1;
     const prevListBlock = prevSolved.length
-      ? 'ВЖЕ ВИРІШЕНО НА ЦЬОМУ СЛАЙДІ (СТРОГО НЕ ПОВТОРЮЙ ЦІ ПУНКТИ! Переходь ОДРАЗУ до НАСТУПНОГО нерозв’язаного пропуску, номера або завдання — наприклад, якщо вирішено (1), розв’язуй (2)!):\n' + prevSolved.map((s, i) => `${i + 1}. ${s}`).join('\n')
+      ? 'Можливі вже вирішені пункти (використовуй ЛИШЕ якщо на поточному скріншоті САМЕ ТА САМА задача; якщо на екрані вже ІНШЕ завдання або інший текст — ПОВНІСТЮ ІГНОРУЙ цей список і вирішуй нове завдання з пункту 1!):\n' + prevSolved.map((s, i) => `${i + 1}. ${s}`).join('\n')
       : '';
 
     showQuickHud({
@@ -8721,7 +8881,7 @@
     if (detailEl) { detailEl.textContent = ''; detailEl.style.display = 'none'; }
 
     const unifiedPrompt = [
-      frame ? 'ОБОВ’ЯЗКОВО перевір скріншот екрана на наявність будь-яких завдань, пропусків (1), (2), (3)..., графіків, прикладів, запитань або тестів (А/Б/В/Г/Д). Якщо завдання видно на екрані — розв’язуй саме його (навіть якщо субтитри порожні або про інше). Якщо на екрані завдань немає — відповідай за субтитрами.' : '',
+      frame ? 'УВАЖНО аналізуй РАЗОМ скріншот екрана І останні субтитри! Якщо таблиця/завдання на екрані порожня або йде аудіювання / вчитель читає текст — ОБОВ’ЯЗКОВО бери факти та відповіді із СУБТИТРІВ! Не вигадуй відповіді, яких немає ані на екрані, ані в субтитрах.' : '',
       prevListBlock,
       'Формат відповіді (СТРОГО, БЕЗ LaTeX, лише символи Unicode типу λ, Δ, ×, ², Q₁, Q₂):',
       'ПОЯСНЕННЯ: 2–3 короткі кроки, як розв’язати САМЕ ЦЕЙ наступний пункт (спочатку ОБЧИСЛИ й перевір, НЕ хапай першу цифру з субтитрів!).',
