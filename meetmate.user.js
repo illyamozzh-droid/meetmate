@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Masya (Meet/Zoom)
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      5.9.0
+// @version      5.9.2
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -3759,6 +3759,9 @@
         mkCompBtn('⚽ М’ячик', () => { try { setMasyaMood('ball', 0); } catch (_) {} }),
         mkCompBtn('🦋 Метелик', () => { try { setMasyaMood('fly', 0); } catch (_) {} }),
         mkCompBtn('🥱 Клює носом', () => { try { setMasyaMood('nod', 0); } catch (_) {} }),
+        mkCompBtn('🎀 Пір’ячко', () => { try { setMasyaMood('wand', 0); } catch (_) {} }),
+        mkCompBtn('🐭 Мишка', () => { try { setMasyaMood('mouse', 0); } catch (_) {} }),
+        mkCompBtn('🛏 Лежанка', () => { try { setMasyaMood('bed', 0); } catch (_) {} }),
         mkCompBtn('↺ Позиція', () => {
           try {
             if (typeof GM_setValue === 'function') GM_setValue(MASYA_POS_KEY, '');
@@ -3898,7 +3901,8 @@
       }
       framesDetails.append(framesSummary, framesList);
 
-      const compIdentityCard = makeProCard('✏️ Ім’я та характер', compNameRow, compTempoRow, compTestRow);
+      const compToysBarRow = makeSimpleSw('🧸 Плаваючий острівець іграшок', Boolean(curInitTheme.companionToysBar), v => { saveUiTheme({ companionToysBar: v }); try { applyMasyaToysBar(); } catch (_) {} });
+      const compIdentityCard = makeProCard('✏️ Ім’я та характер', compNameRow, compTempoRow, compToysBarRow, compTestRow);
       moveTo('masya', compStudioIntro, cardChip, compIdentityCard, compPackCard, framesDetails);
       moveTo('keys', hkDetails, cardHkOverlay);
 
@@ -4891,33 +4895,68 @@
   }
 
   async function cloudPost(path, body, timeout = 25000) {
-    const res = await gmRequest({
-      method: 'POST',
-      timeout,
-      url: `${CONFIG.CLOUD_URL.replace(/\/+$/, '')}${path}`,
-      headers: {
-        'Content-Type': 'application/json',
-        'X-MeetMate-Token': CONFIG.CLOUD_TOKEN
-      },
-      data: JSON.stringify(body || {})
-    });
-    const data = JSON.parse(res.responseText || '{}');
-    if (res.status === 401) {
-      CONFIG.CLOUD_TOKEN = '';
-      saveSettingsObject({ CLOUD_TOKEN: '' });
-      setStatus(CONFIG.APP_LANG === 'ru'
-        ? '🔒 Сессия завершена — введи новый код (/code) в Настройки → Система'
-        : '🔒 Сесія завершена — введи новий код (/code) у Налаштування → Система', 'alert');
-      const err = new Error('Сесія завершена (401)');
-      err.status = 401;
-      throw err;
+    const url = `${CONFIG.CLOUD_URL.replace(/\/+$/, '')}${path}`;
+    const payload = JSON.stringify(body || {});
+    let lastErr = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let res;
+      try {
+        res = await gmRequest({
+          method: 'POST',
+          timeout,
+          url,
+          headers: {
+            'Content-Type': 'application/json',
+            'X-MeetMate-Token': CONFIG.CLOUD_TOKEN
+          },
+          data: payload
+        });
+      } catch (netErr) {
+        lastErr = netErr;
+        if (attempt === 0) { await new Promise(r => setTimeout(r, 900)); continue; }
+        throw netErr;
+      }
+      const rawTxt = String(res.responseText || '').trim();
+      const isHtml = /^\s*</.test(rawTxt);
+      let data = {};
+      if (!isHtml && rawTxt) {
+        try {
+          data = JSON.parse(rawTxt);
+        } catch (_) {
+          data = { _parseError: true };
+        }
+      }
+      if (res.status === 401) {
+        CONFIG.CLOUD_TOKEN = '';
+        saveSettingsObject({ CLOUD_TOKEN: '' });
+        setStatus(CONFIG.APP_LANG === 'ru'
+          ? '🔒 Сессия завершена — введи новый код (/code) в Настройки → Система'
+          : '🔒 Сесія завершена — введи новий код (/code) у Налаштування → Система', 'alert');
+        const err = new Error('Сесія завершена (401)');
+        err.status = 401;
+        throw err;
+      }
+      const isTransient = isHtml || data._parseError || res.status === 0 || res.status === 502 || res.status === 503 || res.status === 504 || (res.status >= 520 && res.status <= 524);
+      if (isTransient && attempt === 0) {
+        await new Promise(r => setTimeout(r, 900));
+        continue;
+      }
+      if (isHtml || data._parseError) {
+        const msg = CONFIG.APP_LANG === 'ru'
+          ? `Cloud HTTP ${res.status || '?'} (временный HTML-сбой/таймаут сервера)`
+          : `Cloud HTTP ${res.status || '?'} (тимчасовий HTML-збій/таймаут сервера)`;
+        const err = new Error(msg);
+        err.status = res.status;
+        throw err;
+      }
+      if (res.status < 200 || res.status >= 300 || data.ok === false) {
+        const err = new Error(data.error || `Cloud HTTP ${res.status}`);
+        err.status = res.status;
+        throw err;
+      }
+      return data;
     }
-    if (res.status < 200 || res.status >= 300 || data.ok === false) {
-      const err = new Error(data.error || `Cloud HTTP ${res.status}`);
-      err.status = res.status;
-      throw err;
-    }
-    return data;
+    throw lastErr || new Error('Cloud request failed');
   }
 
   async function sendTelegram(message, extra = {}) {
@@ -7716,6 +7755,7 @@
     masyaCorner: 'bl',
     companionName: 'Мася',
     companionTempo: 'calm',
+    companionToysBar: false,
     chipPetEnabled: false,
     chipPetSize: 88,
     chipPetCorner: 'tl',
@@ -10392,7 +10432,7 @@
         if (!isRealZoomToggleButton(b)) return false;
         if (b.classList && b.classList.contains('send-video-container__btn')) return true;
         const lbl = normalizeText(`${b.getAttribute('aria-label') || ''} ${b.getAttribute('title') || ''} ${b.innerText || ''}`).toLocaleLowerCase('uk-UA');
-        return /(start my video|stop my video|start video|stop video|остановить видео|включить видео|выключить видео|выкл\.? видео|вкл\.? видео|зупинити відео|увімкнути відео|вимкнути відео|вимк\.? відео|увімк\.? відео)/i.test(lbl);
+        return /(start my video|stop my video|start video|stop video|остановить\s+(?:видео|просмотр|передачу|п|в)|включить видео|выключить видео|выкл\.? видео|вкл\.? видео|зупинити\s+(?:відео|перегляд|передачу|в|п)|увімкнути відео|вимкнути відео|вимк\.? відео|увімк\.? відео)/i.test(lbl);
       });
       return zCam || null;
     }
@@ -10407,7 +10447,7 @@
     if (btn.getAttribute('data-is-muted') === 'true') return false;
     const label = normalizeText(`${btn.getAttribute('aria-label') || ''} ${btn.getAttribute('title') || ''} ${btn.innerText || ''}`).toLocaleLowerCase('uk-UA');
     if (/\bunmute\b|увімкнути|увімк\.|включить|вкл\.|start my video|start video|turn on/i.test(label)) return false;
-    if (/\bstop my video\b|\bstop video\b|зупинити відео|остановить видео|выкл\.|вимк\./i.test(label)) return true;
+    if (/\bstop my video\b|\bstop video\b|зупинити\s+(?:відео|перегляд|передачу|в|п)|остановить\s+(?:видео|просмотр|передачу|п|в)|выкл\.|вимк\./i.test(label)) return true;
     if (turnOffPattern.test(label)) return true;
     return false;
   }
@@ -10454,7 +10494,7 @@
     }
     if (forceBoth || CONFIG.AUTO_TURN_CAMERA_OFF_BEFORE_JOIN) {
       const camBtn = findCameraControlButton();
-      const camOn = camBtn ? isControlButtonOn(camBtn, /(вимкнути|turn off|выключить|отключить)/i) : false;
+      const camOn = camBtn ? isControlButtonOn(camBtn, /(вимкнути|turn off|выключить|отключить|остановить|зупинити|stop)/i) : false;
       if (camBtn && camOn) {
         camBtn.click();
         clicked = true;
@@ -10501,14 +10541,15 @@
     STATE.prejoinAttemptAt = now;
 
     ensureParticipantName();
-    if (ensureMicAndCameraOff()) {
-      STATE.muteCheckTicks = (STATE.muteCheckTicks || 0) + 1;
+    const _ticks = STATE.muteCheckTicks || 0;
+    if (_ticks < 4 && ensureMicAndCameraOff()) {
+      STATE.muteCheckTicks = _ticks + 1;
       setStatus('Вимикаю мікрофон і камеру…', 'waiting');
       return;
     }
     const camNow = findCameraControlButton();
-    const camStillOn = camNow ? isControlButtonOn(camNow, /(вимкнути|turn off|выключить|отключить)/i) : false;
-    if (CONFIG.AUTO_TURN_CAMERA_OFF_BEFORE_JOIN && camStillOn && (STATE.muteCheckTicks || 0) < 5) {
+    const camStillOn = camNow ? isControlButtonOn(camNow, /(вимкнути|turn off|выключить|отключить|остановить|зупинити|stop)/i) : false;
+    if (CONFIG.AUTO_TURN_CAMERA_OFF_BEFORE_JOIN && camStillOn && (STATE.muteCheckTicks || 0) < 4) {
       STATE.muteCheckTicks = (STATE.muteCheckTicks || 0) + 1;
       return;
     }
@@ -10543,7 +10584,7 @@
   function hideMeetMateInOuterZoomShell() {
     const host = document.getElementById('meet-ua-helper-host');
     if (host) host.style.display = 'none';
-    for (const id of ['meetmate-corner-img', 'meetmate-corner-anim', 'meetmate-chip-pet', 'meetmate-masya-pet', 'meetmate-hotkeys-overlay']) {
+    for (const id of ['meetmate-corner-img', 'meetmate-corner-anim', 'meetmate-chip-pet', 'meetmate-masya-pet', 'meetmate-masya-toys-bar', 'meetmate-hotkeys-overlay']) {
       const el = document.getElementById(id);
       if (el) el.style.display = 'none';
     }
@@ -11625,7 +11666,7 @@
   // === MASYA (МАСЯ) — Living Companion v5.4.0 (25 WebP sprites, retro crisp frames + body physics) ===
   const MASYA_SPRITES = {};
   const DEFAULT_COMPANION_PACK_URL = 'https://raw.githubusercontent.com/illyamozzh-droid/meetmate/main/masya_pack.json';
-  const DEFAULT_COMPANION_PACK_VER = 2;
+  const DEFAULT_COMPANION_PACK_VER = 3;
   const MASYA_POS_KEY = 'meetmate_masya_pos_v1';
 
   function injectMasyaStyles() {
@@ -11831,20 +11872,23 @@
       // Calm = real cat rests peacefully sitting for 3–5 minutes!
       waitMs = (180000 + Math.random() * 120000) * _mult;
       const r = Math.random();
-      if (r < 0.28) next = 'loaf';
-      else if (r < 0.44) next = 'bored';
-      else if (r < 0.56) next = 'wash';
-      else if (r < 0.66) next = 'look';
-      else if (r < 0.76) next = 'knead';
-      else if (r < 0.84) next = 'box';
-      else if (r < 0.87) next = 'scratch';
-      else if (r < 0.895) next = 'nod';
-      else if (r < 0.915) next = 'fly';
-      else if (r < 0.935) next = 'ball';
-      else if (r < 0.95) next = 'tail';
-      else if (r < 0.94) next = 'milk';
-      else if (r < 0.97) next = 'laser';
-      else if (r < 0.985) next = 'walk';
+      if (r < 0.16) next = 'loaf';
+      else if (r < 0.25) next = 'bed';
+      else if (r < 0.33) next = 'bored';
+      else if (r < 0.41) next = 'wash';
+      else if (r < 0.48) next = 'look';
+      else if (r < 0.56) next = 'knead';
+      else if (r < 0.63) next = 'box';
+      else if (r < 0.68) next = 'scratch';
+      else if (r < 0.72) next = 'nod';
+      else if (r < 0.78) next = 'wand';
+      else if (r < 0.84) next = 'mouse';
+      else if (r < 0.88) next = 'fly';
+      else if (r < 0.92) next = 'ball';
+      else if (r < 0.94) next = 'tail';
+      else if (r < 0.96) next = 'milk';
+      else if (r < 0.975) next = 'laser';
+      else if (r < 0.99) next = 'walk';
       else next = 'jump';
     } else if (cur === 'bored') {
       waitMs = (120000 + Math.random() * 60000) * _mult;
@@ -11860,7 +11904,7 @@
       waitMs = 24000 + Math.random() * 14000;
       next = 'idle';
     } else {
-      waitMs = 10000 + Math.random() * 6000;
+      waitMs = 18000 + Math.random() * 10000;
       next = 'idle';
     }
     STATE._masyaLifeTimer = setTimeout(() => {
@@ -11916,44 +11960,37 @@
     } else if (mood === 'stretch') {
       masyaPlaySeq([['stretch', 3600, 'ms-breathe']], () => { masyaStartIdleBlink(); masyaPlanLife('stretch'); });
     } else if (mood === 'wash') {
-      masyaPlaySeq([
-        ['wash_1', 620, 'ms-breathe'], ['wash_2', 620, 'ms-breathe'],
-        ['wash_1', 620, 'ms-breathe'], ['wash_2', 620, 'ms-breathe'],
-        ['wash_1', 620, 'ms-breathe'], ['wash_2', 620, 'ms-breathe'],
-      ], () => masyaPlanLife('wash'));
+      const _ws = []; for (let i = 0; i < 10; i++) _ws.push(['wash_1', 620, 'ms-breathe'], ['wash_2', 620, 'ms-breathe']);
+      masyaPlaySeq(_ws, () => masyaPlanLife('wash'));
     } else if (mood === 'tail') {
-      masyaClearTimers(); masyaShowFrame('tail', 'ms-breathe'); masyaPlanLife('tail');
+      masyaPlaySeq([['tail', 10500, 'ms-breathe']], () => { masyaStartIdleBlink(); masyaPlanLife('tail'); });
     } else if (mood === 'milk') {
-      masyaClearTimers(); masyaShowFrame('milk', 'ms-breathe'); masyaPlanLife('milk');
+      masyaPlaySeq([['milk', 11000, 'ms-purr']], () => { masyaStartIdleBlink(); masyaPlanLife('milk'); });
     } else if (mood === 'bored') {
       masyaClearTimers(); masyaShowFrame('bored', 'ms-sleep'); masyaPlanLife('bored');
     } else if (mood === 'laser') {
-      masyaClearTimers(); masyaShowFrame('laser', 'ms-breathe'); masyaPlanLife('laser');
+      masyaPlaySeq([['laser', 12000, 'ms-alert']], () => { masyaStartIdleBlink(); masyaPlanLife('laser'); });
     } else if (mood === 'jump') {
-      masyaPlaySeq([
-        ['jump_1', 340, 'ms-jump'], ['jump_2', 340, 'ms-jump'],
-        ['jump_1', 340, 'ms-jump'], ['jump_2', 340, 'ms-jump'],
-        ['jump_1', 320, 'ms-breathe']
-      ], () => { masyaStartIdleBlink(); masyaPlanLife('jump'); });
+      const _js = []; for (let i = 0; i < 12; i++) _js.push(['jump_1', 420, 'ms-jump'], ['jump_2', 420, 'ms-jump']);
+      _js.push(['jump_1', 360, 'ms-breathe']);
+      masyaPlaySeq(_js, () => { masyaStartIdleBlink(); masyaPlanLife('jump'); });
     } else if (mood === 'look') {
       masyaPlaySeq([
-        ['look_l', 1100, 'ms-breathe'], ['look_r', 1200, 'ms-breathe'],
-        ['look_l', 900, 'ms-breathe'],
+        ['look_l', 1800, 'ms-breathe'], ['look_r', 1800, 'ms-breathe'],
+        ['look_l', 1500, 'ms-breathe'], ['look_r', 1500, 'ms-breathe'],
       ], () => { masyaStartIdleBlink(); masyaPlanLife('look'); });
     } else if (mood === 'knead') {
-      masyaPlaySeq([
-        ['knead_1', 520, 'ms-purr'], ['knead_2', 520, 'ms-purr'],
-        ['knead_1', 520, 'ms-purr'], ['knead_2', 520, 'ms-purr'],
-        ['knead_1', 520, 'ms-purr'], ['knead_2', 520, 'ms-purr'],
-      ], () => { masyaStartIdleBlink(); masyaPlanLife('knead'); });
+      const _ks = []; for (let i = 0; i < 12; i++) _ks.push(['knead_1', 520, 'ms-purr'], ['knead_2', 520, 'ms-purr']);
+      masyaPlaySeq(_ks, () => { masyaStartIdleBlink(); masyaPlanLife('knead'); });
     } else if (mood === 'box') {
       masyaPlaySeq([
-        ['box_1', 1500, 'ms-breathe'], ['box_2', 1100, 'ms-jump'],
-        ['box_1', 1400, 'ms-breathe'], ['box_2', 1600, 'ms-breathe'],
+        ['box_1', 2600, 'ms-breathe'], ['box_2', 1900, 'ms-jump'],
+        ['box_1', 2800, 'ms-breathe'], ['box_2', 2200, 'ms-breathe'],
+        ['box_1', 2400, 'ms-breathe'], ['box_2', 2100, 'ms-purr'],
       ], () => { masyaStartIdleBlink(); masyaPlanLife('box'); });
     } else if (mood === 'startle') {
       masyaPlaySeq([
-        ['startle_1', 620, 'ms-alert'], ['startle_2', 1400, 'ms-breathe'],
+        ['startle_1', 750, 'ms-alert'], ['startle_2', 2200, 'ms-breathe'],
       ], () => { masyaStartIdleBlink(); });
     } else if (mood === 'walk') {
       const petEl = document.getElementById('meetmate-masya-pet');
@@ -11962,7 +11999,7 @@
       const dir = (startLeft > window.innerWidth * 0.55) ? -1 : 1;
       let curL = startLeft;
       let stepsDone = 0;
-      const totalSteps = 8;
+      const totalSteps = 16;
       if (petEl) { petEl.style.right = 'auto'; petEl.style.left = Math.round(curL) + 'px'; }
       const _walkTick = () => {
         if (!petEl || STATE._masyaDragging || CONFIG.ECO_MODE || stepsDone >= totalSteps) {
@@ -11974,31 +12011,49 @@
         masyaShowFrame(stepsDone % 2 === 0 ? 'walk_1' : 'walk_2', 'ms-breathe');
         if (STATE._masyaImg) STATE._masyaImg.style.transform = dir < 0 ? 'scaleX(-1)' : '';
         stepsDone++;
-        STATE._masyaSeqTimer = setTimeout(_walkTick, 360);
+        STATE._masyaSeqTimer = setTimeout(_walkTick, 380);
       };
       masyaClearTimers();
       _walkTick();
     } else if (mood === 'scratch') {
-      masyaPlaySeq([
-        ['scratch_1', 360, 'ms-breathe'], ['scratch_2', 360, 'ms-breathe'],
-        ['scratch_1', 360, 'ms-breathe'], ['scratch_2', 360, 'ms-breathe'],
-        ['scratch_1', 360, 'ms-breathe'], ['scratch_2', 360, 'ms-breathe'],
-      ], () => { masyaStartIdleBlink(); masyaPlanLife('scratch'); });
+      const _ss = []; for (let i = 0; i < 14; i++) _ss.push(['scratch_1', 360, 'ms-breathe'], ['scratch_2', 360, 'ms-breathe']);
+      masyaPlaySeq(_ss, () => { masyaStartIdleBlink(); masyaPlanLife('scratch'); });
     } else if (mood === 'ball') {
-      masyaPlaySeq([
-        ['ball_1', 420, 'ms-breathe'], ['ball_2', 420, 'ms-breathe'],
-        ['ball_1', 420, 'ms-breathe'], ['ball_2', 420, 'ms-breathe'],
-      ], () => { masyaStartIdleBlink(); masyaPlanLife('ball'); });
+      const _bs = []; for (let i = 0; i < 14; i++) _bs.push(['ball_1', 420, 'ms-breathe'], ['ball_2', 420, 'ms-breathe']);
+      masyaPlaySeq(_bs, () => { masyaStartIdleBlink(); masyaPlanLife('ball'); });
     } else if (mood === 'fly') {
-      masyaPlaySeq([
-        ['fly_1', 800, 'ms-breathe'], ['fly_2', 650, 'ms-jump'],
-        ['fly_1', 700, 'ms-breathe'], ['fly_2', 650, 'ms-jump'],
-      ], () => { masyaStartIdleBlink(); masyaPlanLife('fly'); });
+      const _fs = []; for (let i = 0; i < 8; i++) _fs.push(['fly_1', 750, 'ms-breathe'], ['fly_2', 650, 'ms-jump']);
+      masyaPlaySeq(_fs, () => { masyaStartIdleBlink(); masyaPlanLife('fly'); });
     } else if (mood === 'nod') {
       masyaPlaySeq([
-        ['nod_1', 1500, 'ms-sleep'], ['nod_2', 750, 'ms-alert'],
-        ['nod_1', 1600, 'ms-sleep'], ['nod_2', 850, 'ms-alert'],
+        ['nod_1', 2100, 'ms-sleep'], ['nod_2', 850, 'ms-alert'],
+        ['nod_1', 2200, 'ms-sleep'], ['nod_2', 850, 'ms-alert'],
+        ['nod_1', 2300, 'ms-sleep'], ['nod_2', 900, 'ms-alert'],
       ], () => { masyaStartIdleBlink(); masyaPlanLife('nod'); });
+    } else if (mood === 'wand') {
+      masyaPlaySeq([
+        ['wand_1', 900, 'ms-breathe'], ['wand_2', 850, 'ms-breathe'],
+        ['wand_5', 950, 'ms-alert'], ['wand_6', 900, 'ms-jump'],
+        ['wand_3', 900, 'ms-jump'], ['wand_7', 950, 'ms-jump'],
+        ['wand_4', 1200, 'ms-purr'], ['wand_8', 1300, 'ms-purr'],
+        ['wand_1', 900, 'ms-breathe'], ['wand_6', 900, 'ms-jump'],
+        ['wand_3', 950, 'ms-jump'], ['wand_8', 1400, 'ms-purr'],
+      ], () => { masyaStartIdleBlink(); masyaPlanLife('wand'); });
+    } else if (mood === 'mouse') {
+      masyaPlaySeq([
+        ['mouse_1', 1000, 'ms-alert'], ['mouse_5', 950, 'ms-alert'],
+        ['mouse_7', 900, 'ms-jump'], ['mouse_2', 900, 'ms-jump'],
+        ['mouse_6', 950, 'ms-jump'], ['mouse_3', 1300, 'ms-purr'],
+        ['mouse_4', 1200, 'ms-purr'], ['mouse_7', 900, 'ms-jump'],
+        ['mouse_3', 1200, 'ms-purr'], ['mouse_8', 2200, 'ms-sleep'],
+      ], () => { masyaStartIdleBlink(); masyaPlanLife('mouse'); });
+    } else if (mood === 'bed') {
+      masyaPlaySeq([
+        ['bed_1', 1600, 'ms-breathe'], ['bed_5', 1400, 'ms-breathe'],
+        ['bed_6', 1800, 'ms-purr'], ['bed_2', 1600, 'ms-breathe'],
+        ['bed_7', 1900, 'ms-sleep'], ['bed_4', 2200, 'ms-purr'],
+        ['bed_3', 2600, 'ms-sleep'], ['bed_8', 2800, 'ms-sleep'],
+      ], () => { masyaStartIdleBlink(); masyaPlanLife('bed'); });
     } else if (mood === 'error') {
       masyaClearTimers(); masyaShowFrame('error', 'ms-alert');
     } else if (mood === 'bye') {
@@ -12028,6 +12083,8 @@
     if (t.masyaEnabled === false) {
       masyaClearTimers();
       if (existing) existing.remove();
+      const _tb = document.getElementById('meetmate-masya-toys-bar');
+      if (_tb) _tb.remove();
       STATE._masyaImg = null;
       return;
     }
@@ -12102,7 +12159,95 @@
     el.style.height = size + 'px';
   }
 
-  setTimeout(() => { try { applyMasyaPet(); } catch (_) {} }, 1400);
+  const MASYA_TOYS_POS_KEY = 'meetmate_masya_toys_pos_v1';
+  function applyMasyaToysBar(t = loadUiTheme()) {
+    const existing = document.getElementById('meetmate-masya-toys-bar');
+    if (t.masyaEnabled === false || !t.companionToysBar) {
+      if (existing) existing.remove();
+      return;
+    }
+    if (isZoomOuterShellWithIframe && isZoomOuterShellWithIframe()) {
+      if (existing) existing.style.display = 'none';
+      return;
+    }
+    let bar = existing;
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'meetmate-masya-toys-bar';
+      bar.style.cssText = 'position:fixed;z-index:2147483640;display:flex;align-items:center;gap:4px;padding:4px 7px;border-radius:999px;background:rgba(15,23,42,0.82);backdrop-filter:blur(8px);border:1px solid rgba(148,163,184,0.28);box-shadow:0 6px 20px rgba(0,0,0,0.35);user-select:none;touch-action:none;';
+      const grip = document.createElement('span');
+      grip.textContent = '⋮';
+      grip.title = 'Потягнути';
+      grip.style.cssText = 'cursor:grab;padding:0 3px;color:rgba(226,232,240,0.55);font-size:14px;line-height:1;';
+      bar.appendChild(grip);
+
+      const toys = [
+        ['🎀', 'Пір’ячко', () => setMasyaMood('wand', 0)],
+        ['🐭', 'Мишка', () => setMasyaMood('mouse', 0)],
+        ['⚽', 'М’ячик', () => setMasyaMood('ball', 0)],
+        ['🦋', 'Метелик', () => setMasyaMood('fly', 0)],
+        ['🛏', 'Лежанка', () => setMasyaMood('bed', 0)],
+        ['🔴', 'Лазер', () => setMasyaMood('laser', 0)],
+        ['🥛', 'Молочко', () => setMasyaMood('milk', 0)],
+        ['🍞', 'Плед', () => setMasyaMood('knead', 0)],
+        ['📦', 'Коробка', () => setMasyaMood('box', 0)],
+        ['🐾', 'Вушко', () => setMasyaMood('scratch', 0)],
+        ['💗', 'Погладити', () => setMasyaMood('purr', 6000)],
+      ];
+      for (const [emo, title, fn] of toys) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = emo;
+        b.title = title;
+        b.style.cssText = 'border:none;background:rgba(30,41,59,0.75);color:#fff;width:28px;height:28px;border-radius:50%;cursor:pointer;font-size:14px;display:flex;align-items:center;justify-content:center;padding:0;transition:transform .12s;';
+        b.addEventListener('pointerenter', () => { b.style.transform = 'scale(1.14)'; });
+        b.addEventListener('pointerleave', () => { b.style.transform = ''; });
+        b.addEventListener('click', ev => { ev.stopPropagation(); try { fn(); } catch (_) {} });
+        bar.appendChild(b);
+      }
+
+      let saved = null;
+      try {
+        const raw = (typeof GM_getValue === 'function') ? GM_getValue(MASYA_TOYS_POS_KEY, '') : localStorage.getItem(MASYA_TOYS_POS_KEY);
+        if (raw) saved = JSON.parse(raw);
+      } catch (_) {}
+      if (saved && Number.isFinite(saved.left) && Number.isFinite(saved.top)) {
+        bar.style.left = Math.max(4, Math.min(window.innerWidth - 260, saved.left)) + 'px';
+        bar.style.top = Math.max(4, Math.min(window.innerHeight - 44, saved.top)) + 'px';
+      } else {
+        bar.style.left = '150px';
+        bar.style.bottom = '18px';
+      }
+
+      let dragging = false, ox = 0, oy = 0;
+      grip.addEventListener('pointerdown', e => {
+        dragging = true;
+        const r = bar.getBoundingClientRect();
+        ox = e.clientX - r.left; oy = e.clientY - r.top;
+        grip.setPointerCapture(e.pointerId);
+      });
+      grip.addEventListener('pointermove', e => {
+        if (!dragging) return;
+        bar.style.bottom = 'auto'; bar.style.right = 'auto';
+        bar.style.left = Math.max(4, Math.min(window.innerWidth - 260, e.clientX - ox)) + 'px';
+        bar.style.top = Math.max(4, Math.min(window.innerHeight - 44, e.clientY - oy)) + 'px';
+      });
+      grip.addEventListener('pointerup', () => {
+        if (!dragging) return;
+        dragging = false;
+        const r = bar.getBoundingClientRect();
+        const data = JSON.stringify({ left: Math.round(r.left), top: Math.round(r.top) });
+        try { if (typeof GM_setValue === 'function') GM_setValue(MASYA_TOYS_POS_KEY, data); } catch (_) {}
+        try { localStorage.setItem(MASYA_TOYS_POS_KEY, data); } catch (_) {}
+      });
+
+      document.body.appendChild(bar);
+    } else {
+      bar.style.display = 'flex';
+    }
+  }
+
+  setTimeout(() => { try { applyMasyaPet(); applyMasyaToysBar(); } catch (_) {} }, 1400);
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', init, { once: true });
