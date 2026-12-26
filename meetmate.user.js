@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Masya (Meet/Zoom)
 // @namespace    https://github.com/illyamozzh-droid/meetmate
-// @version      5.5.3
+// @version      5.5.5
 // @description  Моніторинг українських субтитрів Google Meet, пошук тригерів, сповіщення в Telegram з Gemini та розумний автовихід.
 // @match        https://meet.google.com/*
 // @match        https://app.zoom.us/*
@@ -6280,21 +6280,29 @@
 
   function findCaptionsRoot() {
     if (IS_ZOOM) return findZoomCaptionsRoot();
-    const hasLeaveInside = el => !!el.querySelector('button[aria-label*="залишити" i], button[aria-label*="leave" i], button[aria-label*="завершити" i]');
+    const hasLeaveInside = el => !!el.querySelector('button[aria-label*="залишити" i], button[aria-label*="leave" i], button[aria-label*="завершити" i], button[aria-label*="покинуть" i], button[aria-label*="выйти" i], button[aria-label*="opustit" i]');
     const isSidePanel = el => {
       const txt = normalizeText(el.innerText || '').toLocaleLowerCase('uk-UA');
-      return /(?:організатор зустрічі|ще немає повідомлень чату|учасників на зустрічі|вимкнути мікрофон користувача|дозволити учасникам надсилати)/i.test(txt);
+      return /(?:організатор зустрічі|ще немає повідомлень чату|учасників на зустрічі|вимкнути мікрофон користувача|дозволити учасникам надсилати|организатор встречи|пока нет сообщений в чате|участников на встрече|отключить микрофон пользователя)/i.test(txt);
     };
 
     const labeledSelectors = [
       '[role="region"][aria-label*="caption" i]',
       '[role="region"][aria-label*="subtitle" i]',
       '[role="region"][aria-label*="субтитр" i]',
+      '[role="region"][aria-label*="titulk" i]',
+      '[role="region"][aria-label*="перевед" i]',
       '[aria-label*="субтитр" i][role="region"]',
       '[aria-label*="субтитр" i]',
+      '[aria-label*="titulk" i]',
       '[aria-label*="captions" i]',
       '[aria-label*="титр" i]',
+      '[aria-live="polite"][class]',
+      '[aria-live="assertive"][class]',
       '.a4cQT',
+      '.nMcdL',
+      '.iOzk7',
+      '.TBMuR',
       '[jsname="YSxPC"]'
     ];
     for (const selector of labeledSelectors) {
@@ -8686,9 +8694,26 @@
       });
       return;
     }
+    // Track already-solved gaps/tasks on the SAME slide so "Виріши далі" always moves to the NEXT one!
+    const rawData = frame && frame.dataUrl ? String(frame.dataUrl) : '';
+    const slideSig = frame
+      ? `${frame.width}x${frame.height}:${rawData.length}:${rawData.slice(64, 128)}:${rawData.slice(-64)}`
+      : `txt:${freshContext.slice(0, 120)}`;
+    if (STATE._hudLastSlideSig !== slideSig) {
+      STATE._hudLastSlideSig = slideSig;
+      STATE._hudSolvedHistory = [];
+    }
+    const prevSolved = Array.isArray(STATE._hudSolvedHistory) ? STATE._hudSolvedHistory : [];
+    const stepNo = prevSolved.length + 1;
+    const prevListBlock = prevSolved.length
+      ? 'ВЖЕ ВИРІШЕНО НА ЦЬОМУ СЛАЙДІ (СТРОГО НЕ ПОВТОРЮЙ ЦІ ПУНКТИ! Переходь ОДРАЗУ до НАСТУПНОГО нерозв’язаного пропуску, номера або завдання — наприклад, якщо вирішено (1), розв’язуй (2)!):\n' + prevSolved.map((s, i) => `${i + 1}. ${s}`).join('\n')
+      : '';
+
     showQuickHud({
-      sourceLabel: frame ? `📸 Екран (${frame.kind} ${frame.width}×${frame.height})${freshContext ? ' + субтитри' : ''}` : `📝 Лише субтитри (${STATE._lastCaptureErr || 'екран не знайдено'})`,
-      fastText: '⚡ Вирішую наступний приклад…',
+      sourceLabel: frame
+        ? `📸 Екран (${frame.kind} ${frame.width}×${frame.height}${stepNo > 1 ? ` · крок ${stepNo}` : ''})${freshContext ? ' + субтитри' : ''}`
+        : `📝 Лише субтитри (${STATE._lastCaptureErr || 'екран не знайдено'})`,
+      fastText: stepNo > 1 ? `⚡ Вирішую пункт ${stepNo}…` : '⚡ Вирішую наступний приклад…',
       detailText: ''
     });
     const hud = ensureQuickHud();
@@ -8696,10 +8721,11 @@
     if (detailEl) { detailEl.textContent = ''; detailEl.style.display = 'none'; }
 
     const unifiedPrompt = [
-      frame ? 'ОБОВ’ЯЗКОВО перевір скріншот екрана на наявність будь-яких завдань, графіків, прикладів, запитань або тестів (А/Б/В/Г/Д). Якщо завдання видно на екрані — розв’язуй саме його (навіть якщо субтитри порожні або про інше). Якщо на екрані завдань немає — відповідай за субтитрами.' : '',
+      frame ? 'ОБОВ’ЯЗКОВО перевір скріншот екрана на наявність будь-яких завдань, пропусків (1), (2), (3)..., графіків, прикладів, запитань або тестів (А/Б/В/Г/Д). Якщо завдання видно на екрані — розв’язуй саме його (навіть якщо субтитри порожні або про інше). Якщо на екрані завдань немає — відповідай за субтитрами.' : '',
+      prevListBlock,
       'Формат відповіді (СТРОГО, БЕЗ LaTeX, лише символи Unicode типу λ, Δ, ×, ², Q₁, Q₂):',
-      'ПОЯСНЕННЯ: 2–3 короткі кроки, як розв’язати задачу / прочитати графік (спочатку ОБЧИСЛИ й перевір числа, НЕ хапай першу цифру з субтитрів!).',
-      'ВІДПОВІДЬ: 1 рядок із короткою дією та точною відповіддю (наприклад: «196 − 92 = 104 с → В (104 с)»).',
+      'ПОЯСНЕННЯ: 2–3 короткі кроки, як розв’язати САМЕ ЦЕЙ наступний пункт (спочатку ОБЧИСЛИ й перевір, НЕ хапай першу цифру з субтитрів!).',
+      'ВІДПОВІДЬ: 1 рядок із номером пункту/пропуску та точною відповіддю (наприклад: «(2) → dvoulůžkové pokoje» або «196 − 92 = 104 с → В (104 с)»).',
       freshContext ? `Останні субтитри:\n${freshContext}` : ''
     ].filter(Boolean).join('\n\n');
 
@@ -8720,6 +8746,11 @@
     const expMatch = cleaned.match(/ПОЯСНЕННЯ\s*:\s*([\s\S]*?)(?=ВІДПОВІДЬ\s*:|$)/i);
     const pretty = (ansMatch ? ansMatch[1].trim() : cleaned.split('\n').filter(Boolean).slice(-1)[0] || cleaned).slice(0, CONFIG.AI_REPLY_MAX_CHARS);
     const cleanDetail = expMatch ? expMatch[1].trim() : '';
+    if (pretty) {
+      if (!Array.isArray(STATE._hudSolvedHistory)) STATE._hudSolvedHistory = [];
+      STATE._hudSolvedHistory.push(pretty);
+      if (STATE._hudSolvedHistory.length > 15) STATE._hudSolvedHistory = STATE._hudSolvedHistory.slice(-15);
+    }
 
     showQuickHud({
       fastText: pretty,
@@ -9118,6 +9149,9 @@
     const existingRoot = findCaptionsRoot();
     if (existingRoot) {
       STATE.captionsConfirmedOn = true;
+      if (/надіслав клавішу|очікую|не знайдено|перевір субтитри/i.test(STATE.status || '')) {
+        setStatus('Субтитри увімкнено — очікую мовлення', 'active');
+      }
       return;
     }
     // Never toggle captions OFF if Meet/Zoom already shows an active "Turn off captions" button!
